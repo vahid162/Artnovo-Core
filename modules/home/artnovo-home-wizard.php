@@ -195,7 +195,7 @@ function render_order( ?\WC_Product $plan ): string {
 		if ( $product && '' !== $product->get_price() ) {
 			$prices[ $id ] = (int) round( wc_add_number_precision( wc_get_price_to_display( $product ) ) );
 			$limits[ $id ] = $checkout ? PlanCheckout\quantity_limit( $product ) : 1;
-			if ( $checkout && $limits[ $id ] > 0 && $product->is_purchasable() && [] !== PlanCheckout\payment_candidates( $product, 1 ) ) {
+			if ( $checkout && $limits[ $id ] > 0 ) {
 				$ready[] = (string) $id;
 			}
 		}
