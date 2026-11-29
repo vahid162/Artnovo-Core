@@ -86,7 +86,38 @@ $write_preview = static function ( string $name, string $order_markup ): void {
 $write_preview( 'payment', $markup );
 
 $GLOBALS['current_user'] = new WP_User();
-$markup = \Artnovo\HomeOrderUI\Wizard\render_order( $product );
+$purchase_checks = 0;
+$allowed = true;
+$count_purchase_checks = static function ( bool $purchasable, WC_Product $candidate ) use ( $product, &$purchase_checks, &$allowed ): bool {
+	if ( $candidate->get_id() === $product->get_id() ) {
+		++$purchase_checks;
+		return $purchasable && $allowed;
+	}
+	return $purchasable;
+};
+add_filter( 'woocommerce_is_purchasable', $count_purchase_checks, PHP_INT_MAX, 2 );
+try {
+	$markup = \Artnovo\HomeOrderUI\Wizard\render_order( $product );
+	$check( 'guest markup checks the selected plan purchase eligibility once', 1 === $purchase_checks );
+	$allowed = false;
+	$unavailable_markup = \Artnovo\HomeOrderUI\Wizard\render_order( $product );
+} finally {
+	remove_filter( 'woocommerce_is_purchasable', $count_purchase_checks, PHP_INT_MAX );
+}
+$checkout_details = static function ( string $markup ): array {
+	$html = new WP_HTML_Tag_Processor( $markup );
+	$html->next_tag( [ 'tag_name' => 'section', 'class_name' => 'artnovo-order' ] );
+	return [
+		json_decode( (string) $html->get_attribute( 'data-artnovo-checkout-plans' ), true ) ?? [],
+		json_decode( (string) $html->get_attribute( 'data-artnovo-quantity-limits' ), true ) ?? [],
+	];
+};
+[ $ready, $limits ] = $checkout_details( $markup );
+[ $unavailable, $unavailable_limits ] = $checkout_details( $unavailable_markup );
+$plan_id = $product->get_id();
+$check( 'the guest plan is offered with a positive quantity limit', in_array( (string) $plan_id, $ready, true ) && ( $limits[ $plan_id ] ?? 0 ) > 0 );
+$check( 'a plan denied by WooCommerce has a zero limit and is not offered', ! in_array( (string) $plan_id, $unavailable, true )
+	&& 0 === ( $unavailable_limits[ $plan_id ] ?? null ) );
 $check( 'guest view has one compact auth form and no payment submit', str_contains( $markup, 'artnovo-compact-auth' )
 	&& ! str_contains( $markup, 'id="place_order"' ) && str_contains( $markup, 'موبایل، ایمیل یا نام کاربری' ) );
 $write_preview( 'guest', $markup );

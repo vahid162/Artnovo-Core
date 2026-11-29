@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.12.15 — 2026-11-29
+
+- Reuse each plan's gateway readiness result when rendering checkout.
+
 ## 1.12.14 — 2026-11-29
 
 - Keep the active email verification prompt when a customer reloads the same
