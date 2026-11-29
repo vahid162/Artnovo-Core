@@ -49,9 +49,16 @@ check( 'initial proof input is disabled until an authentication challenge exists
 $draft = [ 'billing_email' => '"/><script>bad()</script>' ];
 $html = render();
 check( 'a malformed session identifier cannot inject markup into the form', ! str_contains( $html, '<script>bad()' ) );
-$draft = [ 'billing_email' => 'returning@example.test' ]; $expires = time() + 120;
+$draft = [ 'product' => 26, 'quantity' => 2, 'revision' => str_repeat( 'a', 64 ), 'billing_email' => 'returning@example.test' ]; $expires = time() + 120;
 $html = render();
 check( 'a valid active Core email challenge can resume without resending', str_contains( $html, 'value="returning@example.test"' ) && str_contains( $html, 'data-artnovo-auth-expires="' . $expires . '"' ) );
+foreach ( [ 'product' => 25, 'quantity' => 1, 'revision' => str_repeat( 'b', 64 ) ] as $field => $value ) {
+	$original = $draft[ $field ];
+	$draft[ $field ] = $value;
+	$html = render();
+	check( "a different $field cannot restore the previous email prompt", ! str_contains( $html, 'returning@example.test' ) && str_contains( $html, 'data-artnovo-auth-expires="0"' ) );
+	$draft[ $field ] = $original;
+}
 $html = render( false );
 check( 'unavailable purchases keep the primary action disabled', 1 === preg_match( '/<button[^>]+type="submit"[^>]*disabled/', $html ) );
 $email_enabled = false; $html = render();

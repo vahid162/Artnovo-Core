@@ -1097,8 +1097,9 @@ function wizard_process_selection( bool $ajax, string $otp_action ): array {
 		&& ( ( $previous['product'] ?? 0 ) !== $product_id || ( $previous['quantity'] ?? 0 ) !== $quantity ) ) {
 		return [ 'redirect' => wizard_current_selection_url(), 'selection_changed' => true ];
 	}
+	$selection_only = wizard_async_selection();
 	$native_prepare = ! is_user_logged_in() && 'pinova' === $login_method && '1' === checkout_post_value( 'artnovo_wizard_ajax' );
-	if ( $ajax && '' === $otp_action && ! $native_prepare && ! wizard_async_selection() ) {
+	if ( $ajax && '' === $otp_action && ! $native_prepare && ! $selection_only ) {
 		$previous_quantity = $previous['quantity'] ?? 0;
 		$marker            = checkout_post_value( 'artnovo_wizard_cart' );
 		if ( ! is_user_logged_in() || $product_id !== ( $previous['product'] ?? null )
@@ -1107,7 +1108,13 @@ function wizard_process_selection( bool $ajax, string $otp_action ): array {
 			return [ 'redirect' => wizard_current_selection_url(), 'selection_changed' => true ];
 		}
 	}
-	$email  = 'pinova' === $login_method ? '' : ( isset( $_POST['artnovo_email'] ) ? checkout_post_value( 'artnovo_email' ) : ( $previous['billing_email'] ?? '' ) );
+	$same_draft = '' === $action && ! $detach && ( $previous['product'] ?? null ) === $product_id && ( $previous['quantity'] ?? null ) === $quantity;
+	if ( $selection_only && ! is_user_logged_in() ) {
+		// Background selection uses the sign-in form but does not start Pinova login.
+		$email = $same_draft ? ( $previous['billing_email'] ?? '' ) : '';
+	} else {
+		$email = 'pinova' === $login_method ? '' : ( isset( $_POST['artnovo_email'] ) ? checkout_post_value( 'artnovo_email' ) : ( $previous['billing_email'] ?? '' ) );
+	}
 	$coupon = isset( $_POST['artnovo_coupon'] ) ? sanitize_text_field( checkout_post_value( 'artnovo_coupon' ) ) : ( $previous['coupon'] ?? '' );
 	if ( strlen( $email ) > 254 || strlen( $coupon ) > 200 || ( '' !== $email && ! is_email( $email ) ) ) {
 		return [ 'product' => $product_id, 'error' => 'ایمیل یا کد تخفیف را بررسی کنید.' ];
@@ -1115,8 +1122,7 @@ function wizard_process_selection( bool $ajax, string $otp_action ): array {
 	$draft = [
 		'product' => $product_id, 'quantity' => $quantity, 'billing_email' => sanitize_email( $email ),
 		'coupon' => $coupon, 'expires' => time() + 30 * MINUTE_IN_SECONDS,
-		'revision' => '' === $action && ! $detach && ( $previous['product'] ?? null ) === $product_id && ( $previous['quantity'] ?? null ) === $quantity
-			? wizard_selection_revision() : bin2hex( random_bytes( 32 ) ),
+		'revision' => $same_draft ? wizard_selection_revision() : bin2hex( random_bytes( 32 ) ),
 	];
 	if ( $draft['revision'] === ( $previous['revision'] ?? null ) ) {
 		$draft += array_intersect_key( $previous, array_flip( [ 'fresh_from', 'fresh_source_revision', 'fresh_order' ] ) );
@@ -1151,7 +1157,7 @@ function wizard_process_selection( bool $ajax, string $otp_action ): array {
 	if ( ! is_user_logged_in() ) {
 		WC()->session->set( WIZARD_DRAFT, $draft );
 		WC()->session->save_data();
-		if ( wizard_async_selection() ) {
+		if ( $selection_only ) {
 			return [ 'product' => $product_id ];
 		}
 		$resume = add_query_arg( 'artnovo_resume', '1', wc_get_page_permalink( 'myaccount' ) );

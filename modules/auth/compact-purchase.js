@@ -24,6 +24,8 @@
 		let method = '';
 		let engine = '';
 		let challengeJwt = '';
+		let challengeIdentity = '';
+		let challengeRevision = '';
 		let expires = 0;
 		let timer;
 		let preparedIdentity = '';
@@ -169,6 +171,8 @@
 			engine = nextEngine;
 			expires = until;
 			challengeJwt = jwt;
+			challengeIdentity = identity();
+			challengeRevision = form.elements.namedItem('artnovo_selection_revision')?.value;
 			identifier.readOnly = true;
 			fields.hidden = false;
 			proof.disabled = false;
@@ -193,6 +197,17 @@
 			submit.textContent = 'ورود و ادامهٔ پرداخت';
 			countdown();
 			proof.focus();
+		};
+		const clearChallenge = () => {
+			method = engine = challengeJwt = challengeIdentity = challengeRevision = '';
+			expires = 0;
+			fields.hidden = true;
+			proof.value = '';
+			proof.required = false;
+			proof.disabled = true;
+			identifier.readOnly = false;
+			submit.textContent = 'ادامهٔ خرید';
+			show('');
 		};
 		const begin = async () => {
 			identifier.value = digits(identifier.value.trim());
@@ -251,18 +266,7 @@
 			selectionPending = Boolean(event.detail?.pending);
 			if (selectionPending) {
 				const nextIdentity = `${event.detail?.product}:${event.detail?.quantity}`;
-				if (method && preparedIdentity !== nextIdentity) {
-					// An email proof can be scoped to the previous draft; retain the typed identifier only.
-					method = engine = challengeJwt = '';
-					expires = 0;
-					fields.hidden = true;
-					proof.value = '';
-					proof.required = false;
-					proof.disabled = true;
-					identifier.readOnly = false;
-					submit.textContent = 'ادامهٔ خرید';
-					show('');
-				}
+				if (method && challengeIdentity !== nextIdentity) clearChallenge();
 				preparedIdentity = '';
 			}
 			// Selection preparation must not prevent the guest from typing an identifier.
@@ -277,6 +281,7 @@
 				|| typeof data.rest_nonce !== 'string' || !data.rest_nonce) return;
 			const destination = safeUrl(data.redirect, form.action);
 			if (!destination || destination.searchParams.get('artnovo_plan') !== String(data.product)) return;
+			if (engine === 'email' && challengeRevision !== data.selection_revision) clearChallenge();
 			updateRevision(data.selection_revision);
 			form.elements.namedItem('artnovo_wizard_nonce').value = data.wizard_nonce;
 			config.restNonce = data.rest_nonce;
@@ -294,16 +299,9 @@
 		proof.addEventListener('input', () => { if (method === 'otp') proof.value = digits(proof.value); });
 		edit.addEventListener('click', () => {
 			if (pending) return;
-			method = engine = challengeJwt = preparedIdentity = '';
-			expires = 0;
-			fields.hidden = true;
-			proof.value = '';
-			proof.required = false;
-			proof.disabled = true;
-			identifier.readOnly = false;
-			submit.textContent = 'ادامهٔ خرید';
+			preparedIdentity = '';
+			clearChallenge();
 			countdown();
-			show('');
 			identifier.focus();
 		});
 		resend.addEventListener('click', () => {

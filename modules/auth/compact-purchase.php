@@ -11,7 +11,9 @@ defined( 'ABSPATH' ) || exit;
 function render_compact_auth( int $product_id, int $quantity, string $selection_revision, bool $can_checkout ): void {
 	$email_otp = Checkout\wizard_email_otp_enabled();
 	$draft = Checkout\wizard_draft();
-	$email = is_email( $draft['billing_email'] ?? '' ) ? $draft['billing_email'] : '';
+	$same_draft = ( $draft['product'] ?? null ) === $product_id && ( $draft['quantity'] ?? null ) === $quantity
+		&& ( $draft['revision'] ?? $selection_revision ) === $selection_revision;
+	$email = $same_draft && is_email( $draft['billing_email'] ?? '' ) ? $draft['billing_email'] : '';
 	$expires = $email_otp && $email ? Checkout\wizard_email_otp_expiry( $email ) : 0;
 	$id = wp_unique_id( 'artnovo-auth-' );
 	$config = [

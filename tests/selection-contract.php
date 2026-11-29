@@ -492,6 +492,34 @@ check('guest native AJAX exception requires its explicit AJAX marker',true===($w
 $prepare['artnovo_wizard_ajax']='1';$origin='https://foreign.example';$before=$persisted;$before_events=count($lock_events);$response=wizard_post($prepare);$origin='https://example.test';
 check('native guest AJAX preparation rejects a foreign origin before selection writes',false===($response['success']??null)&&403===($response['status']??0)&&$persisted===$before&&$before_events===count($lock_events));
 
+// Reloading checkout prepares the existing selection without replacing the guest's email proof.
+finish_request();
+$current_user = 0;
+WC()->cart->items = [];
+$otp_revision = str_repeat( 'c', 64 );
+$otp_email = 'returning@example.test';
+$otp_session = [ Artnovo\PlanCheckout\WIZARD_DRAFT => [
+	'product' => 26, 'quantity' => 1, 'billing_email' => $otp_email,
+	'expires' => time() + 120, 'revision' => $otp_revision,
+] ];
+$otp_prepare = [
+	'artnovo_wizard_nonce' => 'valid-wizard', 'artnovo_wizard_ajax' => '1', 'artnovo_login_method' => 'pinova',
+	'artnovo_product' => '26', 'artnovo_quantity' => '1', 'artnovo_selection_revision' => $otp_revision,
+];
+foreach ( [
+	'unchanged background selection keeps email and revision' => [ $otp_prepare + [ 'artnovo_wizard_select' => '1' ], $otp_email, true ],
+	'changed background selection clears email and rotates revision' => [ array_replace( $otp_prepare, [ 'artnovo_wizard_select' => '1', 'artnovo_quantity' => '2' ] ), '', false ],
+	'actual Pinova preparation still clears email' => [ $otp_prepare, '', true ],
+] as $case => [ $post, $email, $same_revision ] ) {
+	$persisted = $otp_session;
+	WC()->session = new WC_Session_Handler( $persisted );
+	$response = wizard_post( $post );
+	$draft = $persisted[ Artnovo\PlanCheckout\WIZARD_DRAFT ] ?? [];
+	check( $case, true === ( $response['success'] ?? false ) && $email === ( $draft['billing_email'] ?? null )
+		&& $same_revision === ( $otp_revision === ( $draft['revision'] ?? null ) ) );
+	finish_request();
+}
+
 // Explicit asynchronous selection has the same origin/revision/lock fences as native preparation.
 $persisted=[];WC()->session=new WC_Session_Handler();WC()->cart->items=[];$current_user=0;
 $instant=['artnovo_wizard_nonce'=>'valid-wizard','artnovo_wizard_ajax'=>'1','artnovo_wizard_select'=>'1','artnovo_product'=>'25','artnovo_quantity'=>'2','artnovo_selection_revision'=>Artnovo\PlanCheckout\wizard_selection_revision()];
