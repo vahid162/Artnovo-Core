@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.12.16 — 2026-11-29
+
+- Let the customer continue an eligible pending SanPay payment from the same
+  order’s private tracking page without creating another payment attempt.
+
 ## 1.12.15 — 2026-11-29
 
 - Reuse each plan's gateway readiness result when rendering checkout.

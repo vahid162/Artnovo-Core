@@ -16,6 +16,7 @@ namespace Artnovo\WalletUI {
 namespace ArtNovo\PayBridge {
 	class Payments {
 		public static function customer_status( \WC_Order $order ): array { return $order->bank; }
+		public static function checkout_resume_url( \WC_Order $order ): ?string { return $order->bank_resume_url; }
 	}
 }
 namespace WPVPNBridge\Commerce {
@@ -167,6 +168,7 @@ function wc_get_product( int $id ): WC_Product|false { return in_array($id,[25,2
 class WC_Order {
 	public array $meta = [];
 	public array $bank = [];
+	public ?string $bank_resume_url = null;
 	public ?string $wallet_debit = null;
 	public ?string $wallet_status = null;
 	public string|bool|null $wallet_customer_status = false;
@@ -814,6 +816,15 @@ check( 'old submitted key can recover the matching order after loss of both sess
 	&& $fresh_wallet_key === WC()->cart->items['product-26']['_wpvpn_wallet_key'] );
 
 $old->status = 'on-hold';
+$old->bank_resume_url = 'https://example.test/pay/' . str_repeat( 'a', 64 );
+check( 'an open bank payment can use the provider-authorized same-attempt link',
+	$old->bank_resume_url === Artnovo\AccountUI\received_bank_resume_url( $old, [ 'phase' => 'open' ] ) );
+foreach ( [ [], [ 'phase' => 'none' ], [ 'phase' => 'review' ], [ 'phase' => 'failed_final' ], [ 'phase' => 'paid' ] ] as $status ) {
+	check( 'only an open bank payment can offer same-attempt continuation', null === Artnovo\AccountUI\received_bank_resume_url( $old, $status ) );
+}
+$old->bank_resume_url = null;
+check( 'an open payment with no authorized continuation keeps status tracking',
+	null === Artnovo\AccountUI\received_bank_resume_url( $old, [ 'phase' => 'open' ] ) );
 $actions = [ 'pay' => [], 'cancel' => [], 'view' => [] ];
 foreach ( [ 'artnovo_gpante', 'bacs' ] as $method ) {
 	$old->method = $method;
