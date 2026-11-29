@@ -156,7 +156,6 @@ function render_native_checkout(): string {
 	ob_start();
 	try {
 		echo do_shortcode( '[woocommerce_checkout]' );
-		echo '<div role="status" data-artnovo-bank-connecting></div>';
 		$previous = PlanCheckout\wizard_new_purchase_order( (int) ( PlanCheckout\wizard_draft()['fresh_from'] ?? 0 ) );
 		$payment = $previous ? \Artnovo\AccountUI\received_bank_payment( $previous ) : [];
 		if ( $previous && in_array( $payment['phase'] ?? '', [ 'open', 'review' ], true )
@@ -274,7 +273,7 @@ function render_order( ?\WC_Product $plan ): string {
 						<button type="button" data-artnovo-quantity-step="1" aria-label="زیادکردن تعداد اشتراک" disabled>+</button>
 					</div>
 				</div>
-				<div class="artnovo-order-total" aria-live="polite" aria-atomic="true"><span>مبلغ قابل پرداخت</span><div data-artnovo-total><?php echo $formatted_total; ?></div></div>
+				<div class="artnovo-order-total"><span>مبلغ قابل پرداخت</span><div data-artnovo-total aria-live="polite" aria-atomic="true"><?php echo $formatted_total; ?></div><span data-artnovo-amount-loading role="status"></span></div>
 				<div data-artnovo-adjustments class="artnovo-order-adjustments"></div>
 				<p data-artnovo-quantity-status class="artnovo-order-hint" role="status" hidden></p>
 			</aside>

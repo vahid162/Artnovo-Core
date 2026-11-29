@@ -1,5 +1,16 @@
 # Current project state
 
+## Storefront loading / Core 1.12.17
+
+Core provides the ArtNovo storefront presentation for native loading states.
+WooCommerce still controls the checkout request, interaction lock, errors,
+fragment updates and redirects. The plan wizard shows recalculation beside the
+amount, and the classic order button shows submission and the confirmed
+redirect. Shared styles cover native classic commerce controls, WooCommerce
+Blocks and the WordPress interactivity router bar. No native style setting
+coordinates these storefront states with the wizard's inline status.
+
+
 ## Checkout while another wallet contribution is pending
 
 Core can show the owner-scoped order supplied by WP VPN Bridge in the purchase
