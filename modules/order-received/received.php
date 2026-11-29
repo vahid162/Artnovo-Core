@@ -116,6 +116,11 @@ function received_bank_retry( \WC_Order $order, array $payment ): bool {
 		&& $order->needs_payment() && null === received_wallet_retry_blocker( $order, $payment );
 }
 
+function received_bank_resume_url( \WC_Order $order, ?array $payment ): ?string {
+	return 'open' === ( $payment['phase'] ?? '' ) && is_callable( [ \ArtNovo\PayBridge\Payments::class, 'checkout_resume_url' ] )
+		? \ArtNovo\PayBridge\Payments::checkout_resume_url( $order ) : null;
+}
+
 /** Read the Bridge's owner-scoped checkout decision when available. */
 function checkout_wallet_blocking_order(): ?\WC_Order {
 	$owner = get_current_user_id();
@@ -710,6 +715,11 @@ function render_received_page(): void {
 	$refresh = add_query_arg( 'artnovo_status', wp_generate_uuid4(), received_order_url( $order ) ) . '#artnovo-received-status';
 	$support = add_query_arg( 'order', $order->get_id(), account_url( 'support' ) );
 	$bank_phase = $bank_payment['phase'] ?? '';
+	$bank_resume = 'pending' === $state['state'] ? received_bank_resume_url( $order, $bank_payment ) : null;
+	if ( null !== $bank_resume ) {
+		$state['title'] = 'در انتظار انتقال به SanPay';
+		$state['message'] = 'اگر صفحهٔ پرداخت باز نشد، پرداخت همین سفارش را ادامه دهید.';
+	}
 	$bank_retry = received_bank_retry( $order, $bank_payment ?? [] );
 	$bank_cancelled = received_bank_cancelled( $bank_payment ?? [] );
 	$wallet_retry_blocker = received_wallet_retry_blocker( $order, $bank_payment );
@@ -718,8 +728,8 @@ function render_received_page(): void {
 		|| ( 'paid' === $bank_phase && in_array( $state['state'], [ 'paid_waiting_fulfillment', 'issuing', 'partial' ], true ) );
 	$topup = 'wallet_insufficient' === $state['state'] ? received_wallet_topup_action() : null;
 	$primary = $wallet_retry_blocker ? [ $wallet_retry_blocker->get_view_order_url(), 'پیگیری سفارش در انتظار' ] : match ( $state['state'] ) {
-		'pending' => ( null === $bank_payment || 'none' === $bank_phase ) && $order->needs_payment() && ! in_array( $order->get_payment_method(), [ 'bacs', 'wpvpn_wallet' ], true )
-			? [ $order->get_checkout_payment_url(), 'ادامهٔ پرداخت همین سفارش' ] : [ $refresh, 'به‌روزرسانی وضعیت' ],
+		'pending' => null !== $bank_resume || ( ( null === $bank_payment || 'none' === $bank_phase ) && $order->needs_payment() && ! in_array( $order->get_payment_method(), [ 'bacs', 'wpvpn_wallet' ], true ) )
+			? [ $bank_resume ?? $order->get_checkout_payment_url(), 'ادامهٔ پرداخت همین سفارش' ] : [ $refresh, 'به‌روزرسانی وضعیت' ],
 		'receipt', 'wallet_pending', 'paid_waiting_fulfillment', 'issuing', 'partial' => [ $refresh, 'به‌روزرسانی وضعیت' ],
 		'wallet_insufficient' => $topup ? [ $topup['url'], $topup['name'] ] : [ $refresh, 'به‌روزرسانی وضعیت' ],
 		'ready' => [ '#artnovo-received-services', 'دریافت لینک اتصال' ],
@@ -763,7 +773,7 @@ function render_received_page(): void {
 						<?php endif; ?>
 					<?php wc_print_notices(); ?>
 						<?php if ( 0 === $ready_count ) : ?>
-						<div class="artnovo-received-primary"><a class="artnovo-account-button" data-artnovo-received-primary href="<?php echo esc_url( $primary[0] ); ?>"><?php echo esc_html( $primary[1] ); ?></a></div>
+						<div class="artnovo-received-primary"><a class="artnovo-account-button" data-artnovo-received-primary <?php if ( $primary[0] === $bank_resume ) : ?>referrerpolicy="origin" <?php endif; ?>href="<?php echo esc_url( $primary[0] ); ?>"><?php echo esc_html( $primary[1] ); ?></a></div>
 					<?php endif; ?>
 					<?php if ( $has_services ) : ?>
 							<?php if ( $multi && $ready_count > 0 ) : ?>
