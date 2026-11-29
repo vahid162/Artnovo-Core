@@ -34,6 +34,7 @@
 	let nativeCheckout = order.querySelector('.artnovo-order-native form.checkout');
 	let cartIdentity = nativeCheckout?.elements.namedItem('artnovo_wizard_cart');
 	const quantityStatus = order.querySelector('[data-artnovo-quantity-status]');
+	const amountLoading = order.querySelector('[data-artnovo-amount-loading]');
 	const productInput = form?.elements.namedItem('artnovo_product');
 	const quantityInput = form?.elements.namedItem('artnovo_quantity');
 	const adjustments = order.querySelector('[data-artnovo-adjustments]');
@@ -90,10 +91,7 @@
 	}
 	if (recoverPurchaseHistory()) return;
 	window.addEventListener('pageshow', (event) => {
-		if (event.persisted) {
-			showBankConnection(false);
-			recoverPurchaseHistory(true);
-		}
+		if (event.persisted) recoverPurchaseHistory(true);
 	});
 
 	function selectionBadge() {
@@ -497,25 +495,27 @@
 			try { url = new URL(options.url, location.href); } catch { return; }
 			if (url.origin !== location.origin) return;
 			const action = url.searchParams.get('wc-ajax');
-			if (action === 'checkout' && nativeCheckout?.classList.contains('processing')
-				&& nativeCheckout.querySelector('[name="payment_method"]:checked')?.value === 'artnovo_gpante') {
-				showBankConnection(true);
-			}
 			if (action !== 'update_order_review') return;
 			if ((!reviewCurrent || selectionPending) && !nativeRefreshAllowed) { request.abort(); return; }
 			nativeRequests.add(request);
-			request.always(() => nativeRequests.delete(request));
+			syncAmountLoading();
+			request.always(() => {
+				nativeRequests.delete(request);
+				syncAmountLoading();
+			});
 		});
 		body.on('updated_checkout payment_method_selected', () => { syncNativeSummary(); });
-		body.on('checkout_error', () => showBankConnection(false));
 		body.on('applied_coupon_in_checkout removed_coupon_in_checkout', () => {
 			queueMicrotask(() => window.jQuery(order.querySelector('form.checkout_coupon')).stop(true, true).show());
 		});
 	}
 
-	function showBankConnection(active) {
-		const status = nativeHost?.querySelector('[data-artnovo-bank-connecting]');
-		if (status) status.textContent = active ? 'در حال اتصال به درگاه پرداخت…' : '';
+	function syncAmountLoading() {
+		if (!amountLoading) return;
+		const pending = quantityPending || nativeRequests.size > 0;
+		order.toggleAttribute('data-artnovo-calculating', pending);
+		const message = pending ? 'در حال محاسبهٔ مبلغ' : '';
+		if (amountLoading.textContent !== message) amountLoading.textContent = message;
 	}
 
 	function updateSelectionRevision(value, includeNative = true) {
@@ -652,7 +652,8 @@
 		}
 		quantityPending = true;
 		updateAmounts(plan);
-		showQuantityStatus('در حال به‌روزرسانی مبلغ سفارش…', true);
+		showQuantityStatus('');
+		syncAmountLoading();
 		const payload = new FormData(prepare);
 		payload.set('artnovo_product', plan.id);
 		payload.set('artnovo_quantity', String(nextQuantity));
@@ -677,6 +678,7 @@
 			showQuantityStatus('تعداد جدید تأیید نشد. دوباره تلاش کنید یا صفحه را تازه کنید.');
 		} finally {
 			quantityPending = false;
+			syncAmountLoading();
 			updateAmounts(plan);
 		}
 	}

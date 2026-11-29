@@ -323,17 +323,15 @@ assert.ok(recoveryStart >= 0 && recoveryEnd > recoveryStart, 'بازیابی و�
 const historyFixture = ({ type = 'navigate', prepare = true, href = 'https://example.test/?artnovo_plan=25#artnovo-order', action = 'https://example.test/' } = {}) => {
 	const replaced = [];
 	const events = new Map();
-	const bankConnection = [];
 	const location = { href, origin: 'https://example.test', replace: (url) => replaced.push(url) };
 	const context = vm.createContext({
 		selectionForm: prepare ? { action } : null, historyRecovering: false,
 		location, URL, Date: { now: () => 1730000000000 },
-		showBankConnection: (active) => bankConnection.push(active),
 		window: { performance: { getEntriesByType: () => [{ type }] }, addEventListener: (name, listener) => events.set(name, listener) }
 	});
 	// Production's early return exits its enclosing IIFE, so execute the captured block inside the same shape.
 	new vm.Script('(() => {' + source.slice(recoveryStart, recoveryEnd) + '\nglobalThis.readyForPrepare = true; })();').runInContext(context, { timeout: 1000 });
-	return { context, replaced, events, location, bankConnection };
+	return { context, replaced, events, location };
 };
 for (const type of ['navigate', 'reload']) {
 	const normal = historyFixture({ type });
@@ -353,7 +351,6 @@ cached.events.get('pageshow')({ persisted: false });
 assert.deepEqual(cached.replaced, [], 'pageshow عادی رفت‌وبرگشت اضافه نمی‌سازد');
 cached.events.get('pageshow')({ persisted: true });
 cached.events.get('pageshow')({ persisted: true });
-assert.deepEqual(cached.bankConnection, [false, false], 'بازگشت به فرم، وضعیت اتصال قبلی را پاک می‌کند');
 assert.equal(cached.replaced.length, 1, 'بازگشت BFCache فقط یک GET تازه می‌گیرد و فرم قدیمی را POST نمی‌کند');
 assert.equal(new URL(cached.replaced[0]).searchParams.get('artnovo_checkout'), '1');
 for (const options of [
@@ -803,3 +800,67 @@ async function testNativeAssets() {
 	testNativeForms();
 	await testNativeAssets();
 })().catch((error) => { console.error(error); process.exitCode = 1; });
+
+// Exercise the presentation adapter with the native request callback order.
+{
+	const loading = fs.readFileSync(path.join(__dirname, '../modules/checkout/commerce-loading.js'), 'utf8');
+	const button = el('button', { id: 'place_order' }, 'پرداخت');
+	const form = el('form', { class: 'checkout woocommerce-checkout processing' },
+		el('input', { name: 'payment_method', value: 'artnovo_gpante', checked: '' }), button);
+	form.classList = { contains: (name) => form.getAttribute('class').split(' ').includes(name) };
+	const document = el('body', {}, form);
+	document.createElement = (tag) => el(tag);
+	const handlers = new Map();
+	const windowEvents = new Map();
+	const microtasks = [];
+	let prefilter;
+	const jQuery = (node) => {
+		assert.equal(node, form);
+		return {
+			one: (name, callback) => handlers.set(name, callback),
+			off: (name) => handlers.delete(name)
+		};
+	};
+	jQuery.ajaxPrefilter = (callback) => { prefilter = callback; };
+	new vm.Script(loading).runInNewContext({
+		document, URL, location: { href: 'https://example.test/', origin: 'https://example.test' },
+		queueMicrotask: (callback) => microtasks.push(callback),
+		window: { jQuery, addEventListener: (name, listener) => windowEvents.set(name, listener) }
+	});
+	const state = () => button.getAttribute('data-artnovo-order-status');
+	const flushMicrotasks = () => microtasks.splice(0).forEach((callback) => callback());
+	const startCheckout = () => {
+		let done;
+		form.setAttribute('class', 'checkout woocommerce-checkout processing');
+		prefilter({ url: '/?wc-ajax=checkout' }, {}, { always: (fn) => { done = fn; } });
+		assert.equal(state(), 'در حال ثبت سفارش');
+		return done;
+	};
+	const successEvent = 'checkout_place_order_success.artnovoLoading';
+
+	prefilter({ url: 'https://outside.test/?wc-ajax=checkout' }, {}, {});
+	prefilter({ url: '/?wc-ajax=update_order_review' }, {}, {});
+	assert.equal(state(), null, 'Only the same-origin native order request changes the button');
+
+	startCheckout()();
+	assert.equal(state(), 'در حال ثبت سفارش', 'Settling the request does not announce a redirect');
+	assert.equal(handlers.get(successEvent)({}), undefined, 'The visual listener cannot veto WooCommerce navigation');
+	flushMicrotasks();
+	assert.equal(state(), 'در حال انتقال به درگاه SanPay');
+	assert.equal(button.textContent, 'پرداخت', 'The native label is preserved underneath the visual status');
+	windowEvents.get('pageshow')({ persisted: true });
+	assert.equal(state(), null, 'BFCache restores the original appearance');
+
+	startCheckout()();
+	form.setAttribute('class', 'checkout woocommerce-checkout');
+	flushMicrotasks();
+	assert.equal(state(), null, 'Native failure restores the original appearance for retry');
+	assert.equal(handlers.has(successEvent), false);
+
+	startCheckout()();
+	handlers.get(successEvent)({ result: false });
+	assert.equal(state(), 'در حال ثبت سفارش', 'A vetoed success does not announce the gateway redirect');
+	form.setAttribute('class', 'checkout woocommerce-checkout');
+	flushMicrotasks();
+	assert.equal(state(), null);
+}

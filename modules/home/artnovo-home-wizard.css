@@ -503,7 +503,25 @@
 	gap: .5rem 1rem;
 }
 
+[data-artnovo-wizard] [data-artnovo-amount-loading] {
+	grid-column: 2;
+	grid-row: 1;
+	justify-self: end;
+	display: flex;
+	align-items: center;
+	gap: .35rem;
+	color: var(--artnovo-emerald);
+	font-size: .8125rem;
+	text-align: end;
+}
+
+[data-artnovo-wizard] [data-artnovo-calculating] .artnovo-order-total [data-artnovo-total] {
+	visibility: hidden;
+}
+
 [data-artnovo-wizard] .artnovo-order-summary [data-artnovo-total] {
+	grid-column: 2;
+	grid-row: 1;
 	min-inline-size: 0;
 	max-inline-size: 100%;
 	text-align: left;

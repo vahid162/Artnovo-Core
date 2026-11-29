@@ -1,0 +1,116 @@
+:root {
+	--artnovo-loading-mint: #46d7a6;
+	--artnovo-loading-ink: #06261b;
+	--artnovo-loading-motion: artnovo-loading-pulse 1.05s ease-in-out infinite;
+	--artnovo-loading-dots:
+		radial-gradient(circle at 15% 50%, currentColor .12rem, transparent .15rem),
+		radial-gradient(circle at 50% 50%, currentColor .12rem, transparent .15rem),
+		radial-gradient(circle at 85% 50%, currentColor .12rem, transparent .15rem);
+}
+
+@keyframes artnovo-loading-pulse {
+	50% { opacity: .48; }
+}
+
+/* BlockUI still prevents interaction while WooCommerce owns the request. */
+:root :where(form.checkout.woocommerce-checkout, form.checkout_coupon, #order_review, .woocommerce-checkout-payment,
+	.woocommerce-checkout-review-order-table, form.woocommerce-cart-form, .cart_totals, form.variations_form,
+	#add_payment_method, .widget_shopping_cart_content, .woocommerce-mini-cart-item,
+	.woocommerce-cart .woocommerce) > .blockUI.blockOverlay {
+	background: transparent !important;
+}
+
+:root :where(form.checkout.woocommerce-checkout, form.checkout_coupon, #order_review, .woocommerce-checkout-payment,
+	.woocommerce-checkout-review-order-table, form.woocommerce-cart-form, .cart_totals, form.variations_form,
+	#add_payment_method, .widget_shopping_cart_content, .woocommerce-mini-cart-item,
+	.woocommerce-cart .woocommerce) > .blockUI.blockOverlay::before,
+.woocommerce .loader::before,
+.woocommerce :is(a, button, input).button.loading.loading::after,
+.wc-block-grid__product-add-to-cart.wp-block-button .wp-block-button__link.loading.loading::after,
+:root .wc-block-components-spinner::after,
+.wc-block-components-loading-mask .components-spinner::before,
+button[data-artnovo-order-status]::before,
+[data-artnovo-amount-loading]:not(:empty)::before {
+	content: "";
+	display: inline-block;
+	flex: 0 0 auto;
+	inline-size: 1.35rem;
+	block-size: .8rem;
+	border: 0;
+	border-radius: 0;
+	background: var(--artnovo-loading-dots);
+	animation: var(--artnovo-loading-motion);
+}
+
+:root :where(form.checkout.woocommerce-checkout, form.checkout_coupon, #order_review, .woocommerce-checkout-payment,
+	.woocommerce-checkout-review-order-table, form.woocommerce-cart-form, .cart_totals, form.variations_form,
+	#add_payment_method, .widget_shopping_cart_content, .woocommerce-mini-cart-item,
+	.woocommerce-cart .woocommerce) > .blockUI.blockOverlay::before,
+.woocommerce .loader::before {
+	position: absolute;
+	inset: .6rem .6rem auto auto;
+	margin: 0;
+	color: var(--artnovo-loading-mint);
+}
+
+:root form:has([data-artnovo-order-status]) > .blockUI.blockOverlay::before,
+:is(form.checkout:has([data-artnovo-order-status]), [data-artnovo-calculating]:not([data-artnovo-native-review]))
+	:is(.woocommerce-checkout-payment, .woocommerce-checkout-review-order-table) > .blockUI.blockOverlay::before {
+	content: none;
+}
+
+button[data-artnovo-order-status] {
+	display: flex !important;
+	align-items: center;
+	justify-content: center;
+	min-block-size: 2.75rem;
+	font-size: 0 !important;
+	color: var(--artnovo-loading-ink) !important;
+	background: var(--artnovo-loading-mint) !important;
+	cursor: progress !important;
+}
+
+button[data-artnovo-order-status]::before {
+	margin-inline-end: .5rem;
+}
+
+button[data-artnovo-order-status]::after {
+	content: attr(data-artnovo-order-status);
+	font-size: .9rem;
+	line-height: 1.6;
+	white-space: normal;
+}
+
+.wc-block-components-loading-mask .components-spinner {
+	display: grid;
+	place-items: center;
+	inline-size: 1.8rem;
+	color: var(--artnovo-loading-mint);
+	background: none;
+}
+
+.wc-block-components-loading-mask .components-spinner::before {
+	position: static;
+	transform: none;
+}
+
+.wc-block-components-skeleton__element.wc-block-components-skeleton__element {
+	background-color: #46d7a61a;
+}
+
+.wc-block-components-skeleton__element.wc-block-components-skeleton__element::after {
+	background-image: linear-gradient(90deg, transparent, #46d7a620, transparent);
+}
+
+.wp-interactivity-router-loading-bar.wp-interactivity-router-loading-bar {
+	background-color: var(--artnovo-loading-mint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root { --artnovo-loading-motion: none; }
+
+	.wp-interactivity-router-loading-bar.start-animation {
+		animation: none;
+		opacity: 1;
+	}
+}

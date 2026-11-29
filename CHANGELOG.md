@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.12.17 — 2026-11-29
+
+- Show plan total recalculation and checkout progress in place, including the
+  SanPay handoff, and use the same mint loading indicator on native storefront
+  WooCommerce controls, WooCommerce Blocks, and the WordPress navigation bar.
+
 ## 1.12.16 — 2026-11-29
 
 - Let the customer continue an eligible pending SanPay payment from the same
