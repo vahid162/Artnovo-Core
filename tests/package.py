@@ -39,7 +39,7 @@ class PackageChecks(unittest.TestCase):
         self.assertEqual(before, archive.read_bytes())
         self.assertEqual(first["sha256"], second["sha256"])
         with zipfile.ZipFile(archive) as bundle:
-            self.assertEqual(58, len(bundle.namelist()))
+            self.assertEqual(60, len(bundle.namelist()))
             for file in ("account/account-downloads.php", "public-pages/public-pages.php",
                          "public-pages/public-page.php", "public-pages/public-pages.css",
                          "public-pages/edge-404.html", "wallet/wallet.php", "wallet/wallet.css", "wallet/wallet.js"):
@@ -50,6 +50,8 @@ class PackageChecks(unittest.TestCase):
                          "account-profile.php", "account-profile.css", "account-profile.js",
                          "account-shell.css", "account-shell.js", "account-sections.css", "account-subscriptions.css"):
                 self.assertIn("artnovo-core/modules/account/" + name, bundle.namelist())
+            self.assertIn("artnovo-core/modules/checkout/order-customer.php", bundle.namelist())
+            self.assertIn("artnovo-core/modules/account/order-customer-admin.php", bundle.namelist())
             for suffix in ("php", "css", "js"):
                 self.assertIn(f"artnovo-core/modules/checkout/commerce-loading.{suffix}", bundle.namelist())
             for name in ("notices.php", "notices.js", "notices.css"):

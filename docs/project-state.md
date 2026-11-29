@@ -1,5 +1,15 @@
 # Current project state
 
+## Plan order contact details / Core 1.12.18
+
+The plan wizard stores the purchasing account’s available validated
+Pinova mobile and valid account email in the native order billing fields. The
+short checkout uses the signed-in account. Continuing the same payment in the
+plan wizard or the native order-pay page retains the recorded contacts, including
+empty fields. The native Store API accepts explicit billing edits on its
+existing-order route. The authorized order editor displays the account identity
+with saved contacts and labels any available fallback as current profile data. Reading an existing order never alters its billing fields.
+
 ## Storefront loading / Core 1.12.17
 
 Core provides the ArtNovo storefront presentation for native loading states.

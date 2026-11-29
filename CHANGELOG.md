@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.12.18 — 2026-11-29
+
+- Save the signed-in buyer’s available email and Pinova mobile on a new plan
+  order and preserve saved contacts when retrying the same payment.
+- Show the account username, order contacts and available profile fallback in
+  the WooCommerce order editor for authorized staff.
+
 ## 1.12.17 — 2026-11-29
 
 - Show plan total recalculation and checkout progress in place, including the
