@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.12.14 — 2026-11-29
+
+- Keep the active email verification prompt when a customer reloads the same
+  checkout selection, so they can enter the existing code immediately.
+
 ## 1.12.13 — 2026-11-23
 
 - Explain why a new plan uses the full WooCommerce total while another order

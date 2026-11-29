@@ -215,6 +215,28 @@ async function testCompactAuth(source, assert) {
 	restored.windowEvents.pageshow({ persisted: true });
 	check(restored.redirects.length === 1 && new URL(restored.redirects[0]).searchParams.has('artnovo_refresh'), 'browser Back from cache refreshes nonce and authentication state');
 
+	const reloaded = fixture({ identifier: 'returning@example.test', expires: Date.now() / 1000 + 90 });
+	const resumePending = { detail: { pending: true, product: '26', quantity: 1 } };
+	reloaded.form.listeners['artnovo:selection-busy'](resumePending);
+	reloaded.form.listeners['artnovo:selection-busy'](resumePending);
+	reloaded.form.listeners['artnovo:selection-ready']({ detail: { ...selectionReady, selection_revision: revision } });
+	check(!reloaded.nodes.proof.hidden && !reloaded.controls.artnovo_auth_proof.disabled && reloaded.controls.artnovo_auth_identifier.readOnly, 'reloading an unchanged selection keeps the active email code prompt through background preparation');
+	reloaded.controls.artnovo_auth_proof.value = '123456';
+	reloaded.responses.push({ success: true, data: {} });
+	await reloaded.submit();
+	check(reloaded.requests.length === 1 && reloaded.requests[0].body.artnovo_otp_action === 'verify'
+		&& reloaded.requests[0].body.artnovo_wizard_nonce === 'fresh-wizard' && reloaded.requests[0].body.artnovo_otp_code === '123456', 'the first submit verifies the existing code with the current checkout nonce');
+
+	for (const detail of [{ pending: true, product: '25', quantity: 1 }, { pending: true, product: '26', quantity: 2 }]) {
+		const changed = fixture({ identifier: 'returning@example.test', expires: Date.now() / 1000 + 90 });
+		changed.form.listeners['artnovo:selection-busy']({ detail });
+		check(changed.nodes.proof.hidden && changed.controls.artnovo_auth_proof.disabled && !changed.controls.artnovo_auth_identifier.readOnly, 'changing the selection clears the old prompt and lets the guest edit the email');
+	}
+	const superseded = fixture({ identifier: 'returning@example.test', expires: Date.now() / 1000 + 90 });
+	superseded.form.listeners['artnovo:selection-busy'](resumePending);
+	superseded.form.listeners['artnovo:selection-ready']({ detail: { ...selectionReady, selection_revision: newRevision } });
+	check(superseded.nodes.proof.hidden && superseded.controls.artnovo_auth_proof.disabled, 'a new draft revision clears the old proof even for the same plan and quantity');
+
 	const pending = fixture({ identifier: 'returning_user' });
 	let release;
 	pending.responses.push(new Promise((resolve) => { release = resolve; }));
