@@ -48,6 +48,7 @@ test CLI process. Leave the external functional dependencies loaded.
 wp --path="$ARTNOVO_WP_ROOT" --skip-plugins=artnovo-core,artnovo-account-ui,artnovo-header-ui,artnovo-home-order-ui,artnovo-plan-checkout,wordfence eval-file "$ARTNOVO_TEST_ROOT/account/verify-auth.php"
 wp --path="$ARTNOVO_WP_ROOT" --skip-plugins=artnovo-core,artnovo-account-ui,artnovo-header-ui,artnovo-home-order-ui,artnovo-plan-checkout,wordfence eval-file "$ARTNOVO_TEST_ROOT/cart/verify.php"
 wp --path="$ARTNOVO_WP_ROOT" --skip-plugins=artnovo-core,artnovo-account-ui,artnovo-header-ui,artnovo-home-order-ui,artnovo-plan-checkout,wordfence eval-file "$ARTNOVO_TEST_ROOT/cart/verify-ui.php"
+wp --path="$ARTNOVO_WP_ROOT" --skip-plugins=artnovo-core,artnovo-account-ui,artnovo-header-ui,artnovo-home-order-ui,artnovo-plan-checkout,wordfence eval-file "$ARTNOVO_TEST_ROOT/cart/verify-order-customer.php"
 wp --path="$ARTNOVO_WP_ROOT" --skip-plugins=artnovo-core,artnovo-account-ui,artnovo-header-ui,artnovo-home-order-ui,artnovo-plan-checkout,wordfence eval-file "$ARTNOVO_TEST_ROOT/account/verify-render.php"
 wp --path="$ARTNOVO_WP_ROOT" --skip-plugins=artnovo-core,artnovo-account-ui,artnovo-header-ui,artnovo-home-order-ui,artnovo-plan-checkout,wordfence eval-file "$ARTNOVO_TEST_ROOT/received/verify-received.php"
 wp --path="$ARTNOVO_WP_ROOT" --skip-plugins=artnovo-core,artnovo-account-ui,artnovo-header-ui,artnovo-home-order-ui,artnovo-plan-checkout,wordfence eval-file "$ARTNOVO_TEST_ROOT/received/verify-receipt.php"
@@ -85,6 +86,10 @@ signed-in native checkout, checks exact-draft reuse without a preparation flag,
 and writes synthetic browser previews. Set `ARTNOVO_FIXTURE_FONT` to the local public
 WOFF2 font when inspecting typography. The previews do not run gateway checkout or
 authentication requests; they do not establish an actual payment or delivery.
+
+The order-contact check uses the cart guard and native WooCommerce objects with
+process-local users. It exercises the new order and pending-order save hooks as
+well as authorized admin rendering. It does not save an order or modify a profile.
 
 ## Actual multipart parsing with synthetic storage
 
