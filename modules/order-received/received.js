@@ -38,6 +38,8 @@
 			artnovoPaymentStatusKey: key,
 			artnovoPaymentStatusNonce: nonce,
 			artnovoPaymentReadyCount: readyCount,
+			artnovoPaymentCanResume: canResume,
+			artnovoPaymentRevision: revision,
 			state,
 		} = root.dataset || {};
 		if (!endpoint) return;
@@ -82,13 +84,18 @@
 				});
 				if ([401, 403].includes(response.status)) {
 					stopped = true;
+					// The server can no longer confirm access to the links in this tab.
+					for (const node of root.querySelectorAll('.artnovo-received-primary, .artnovo-received-batch, .artnovo-received-services, .artnovo-received-details')) node.remove();
+					root.querySelector('[data-artnovo-payment-poll-denied]').hidden = false;
 					return;
 				}
 				if (response.ok) {
 					const result = await response.json();
 					const next = result?.data;
 					if (!document.hidden && result?.success && typeof next?.state === 'string' && Number.isInteger(next.ready_count)
-						&& (next.state !== state || next.ready_count !== Number(readyCount))) {
+						&& (next.state !== state || next.ready_count !== Number(readyCount)
+							|| (typeof next.can_resume === 'boolean' && next.can_resume !== (canResume === '1'))
+							|| (typeof next.revision === 'string' && next.revision !== revision))) {
 						stopped = true;
 						window.location.replace(tracking);
 					}

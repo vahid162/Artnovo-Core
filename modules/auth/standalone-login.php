@@ -28,6 +28,10 @@ function account_login_is_customer_return( string $destination ): bool {
 	if ( str_starts_with( $path, $account ) && ( str_contains( $path, '\\' ) || preg_match( '#(?:^|/)\.{1,2}(?:/|$)#', $path ) ) ) {
 		return true;
 	}
+	if ( ! empty( $endpoints['woo-wallet'] ) && rtrim( $path, '/' ) === $account . $endpoints['woo-wallet'] ) {
+		parse_str( wp_parse_url( $destination, PHP_URL_QUERY ) ?: '', $query );
+		return isset( $query['artnovo_topup'] );
+	}
 	foreach ( [ 'dashboard', 'vpn-subscriptions', 'view-order', 'customer-logout' ] as $endpoint ) {
 		$prefix = $account . ( $endpoints[ $endpoint ] ?? $endpoint );
 		if ( rtrim( $path, '/' ) === $prefix || str_starts_with( $path, $prefix . '/' ) ) {
@@ -109,7 +113,7 @@ add_action( 'template_redirect', static function (): void {
 		$page = native_recovery_page()
 			? wc_get_account_endpoint_url( 'lost-password' )
 			: ( standalone_login_page() ? home_url( '/login/' ) : wc_get_page_permalink( 'myaccount' ) );
-		wp_safe_redirect( add_query_arg( 'back_url', $destination, $page ) );
+		wp_safe_redirect( add_query_arg( 'back_url', rawurlencode( $destination ), $page ) );
 		exit;
 	}
 }, 3 );
@@ -206,8 +210,8 @@ function render_standalone_login(): void {
 	$state = account_auth_state();
 	$destination = account_login_destination( $state );
 	$recovery = native_recovery_page();
-	$email_url = add_query_arg( [ 'artnovo_email_login' => '1', 'back_url' => $destination ], wc_get_page_permalink( 'myaccount' ) );
-	$recovery_url = add_query_arg( 'back_url', $destination, wc_get_account_endpoint_url( 'lost-password' ) );
+	$email_url = add_query_arg( [ 'artnovo_email_login' => '1', 'back_url' => rawurlencode( $destination ) ], wc_get_page_permalink( 'myaccount' ) );
+	$recovery_url = add_query_arg( 'back_url', rawurlencode( $destination ), wc_get_account_endpoint_url( 'lost-password' ) );
 	$form_wrapper_classes = 'artnovo-native-step';
 	$submit_button_classes = 'artnovo-native-primary';
 	ob_start();
@@ -221,7 +225,7 @@ function render_standalone_login(): void {
 		<?php echo native_login_markup( $native, $recovery ); ?>
 		<?php if ( $recovery ) : ?>
 			<a class="artnovo-login-return artnovo-recovery-edit" href="<?php echo esc_url( $recovery_url ); ?>">ویرایش موبایل یا ایمیل</a>
-			<a class="artnovo-login-return" href="<?php echo esc_url( add_query_arg( 'back_url', $destination, wc_get_page_permalink( 'myaccount' ) ) ); ?>">بازگشت به ورود</a>
+			<a class="artnovo-login-return" href="<?php echo esc_url( add_query_arg( 'back_url', rawurlencode( $destination ), wc_get_page_permalink( 'myaccount' ) ) ); ?>">بازگشت به ورود</a>
 		<?php else : ?>
 			<?php if ( ! empty( WC()->query->get_query_vars()['lost-password'] ) ) : ?><a class="artnovo-login-return artnovo-recovery-link" href="<?php echo esc_url( $recovery_url ); ?>">گذرواژه را فراموش کرده‌اید؟</a><?php endif; ?>
 			<a class="artnovo-login-alternative" href="<?php echo esc_url( $email_url ); ?>">ورود و ثبت‌نام با کد ایمیلی</a>

@@ -82,6 +82,8 @@
 				|| !/^[1-9][0-9]*$/.test(url.searchParams.get('artnovo_plan') || '')) return false;
 		} catch { return false; }
 		// History can restore an old plan with a fresh revision; let the server recover before any prepare POST.
+		url.searchParams.delete('artnovo_choose');
+		url.searchParams.delete('artnovo_recover');
 		url.searchParams.set('artnovo_checkout', '1');
 		url.searchParams.set('artnovo_refresh', String(Date.now()));
 		url.hash = 'artnovo-order';
@@ -167,6 +169,8 @@
 
 	function writeLocation(next) {
 		const url = new URL(location.href);
+		url.searchParams.delete('artnovo_choose');
+		url.searchParams.delete('artnovo_recover');
 		url.searchParams.delete('artnovo_category');
 		url.searchParams.delete('artnovo_plan');
 		if (next.step === '3') url.searchParams.set('artnovo_plan', next.plan);
@@ -262,8 +266,20 @@
 
 	function prepareCheckout(planId, count, purchaseAction = '') {
 		if (!selectionForm || !checkoutPlans.has(planId)) return false;
+		if (historyRecovering) return true;
+		// A bookmarked or new-tab choice requires an explicit click on this page.
+		if (retryPrepare?.value) {
+			const url = new URL(location.href);
+			if (url.searchParams.get('artnovo_plan') === planId && url.searchParams.get('artnovo_choose') === '1') {
+				purchaseAction ||= retryPrepare.value;
+				url.searchParams.delete('artnovo_choose');
+				history.replaceState(history.state, '', url);
+			}
+			retryPrepare.value = '';
+			retryPrepare.textContent = 'ادامهٔ همین خرید';
+		}
 		if (!asyncSupported) {
-			if (preparing || historyRecovering) return true;
+			if (preparing) return true;
 			preparing = true;
 			selectionForm.elements.namedItem('artnovo_product').value = planId;
 			selectionForm.elements.namedItem('artnovo_quantity').value = String(count);
@@ -310,6 +326,7 @@
 	function recoverSelection() {
 		try {
 			const endpoint = selectionEndpoint(state.plan);
+			endpoint.searchParams.set('artnovo_recover', '1');
 			endpoint.searchParams.set('artnovo_refresh', String(Date.now()));
 			endpoint.hash = 'artnovo-order';
 			historyRecovering = true;
@@ -327,7 +344,10 @@
 			preparationPanel.dataset.artnovoPreparing = pending && !form ? '1' : '0';
 		}
 		if (preparationStatus) preparationStatus.textContent = message || (pending ? preparationStatus.dataset.artnovoPrepareMessage : '');
-		if (retryPrepare) retryPrepare.hidden = pending;
+		if (retryPrepare) {
+			retryPrepare.hidden = pending;
+			retryPrepare.disabled = pending || historyRecovering || !checkoutPlans.has(state.plan);
+		}
 		if (pending) {
 			nativeRefreshAllowed = false;
 			cancelNativeReview();
@@ -606,6 +626,8 @@
 				for (const link of detail.querySelectorAll('.woocommerce-remove-coupon')) {
 					link.removeAttribute('tabindex');
 					link.addEventListener('click', (event) => {
+						// Only the original link may reach WooCommerce's delegated click handler.
+						event.stopPropagation();
 						if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
 						event.preventDefault();
 						Array.from(nativeCheckout.querySelectorAll('.woocommerce-remove-coupon'))
@@ -781,8 +803,8 @@
 			}
 			return;
 		}
-		if (event.target.closest('[data-artnovo-retry-prepare]')) {
-			prepareCheckout(state.plan, quantity);
+		if (retryPrepare && event.target.closest('[data-artnovo-retry-prepare]') === retryPrepare) {
+			if (!retryPrepare.disabled) prepareCheckout(state.plan, quantity);
 			return;
 		}
 		const link = event.target.closest('a[href]');

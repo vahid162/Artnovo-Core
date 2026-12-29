@@ -12,6 +12,10 @@ namespace ArtNovo\PayBridge {
 
 	final class Payments {
 		public static array $status = [];
+		public static string $token = '';
+		public static ?string $resume = null;
+		public static function topup_retry_token( \WC_Order $order ): string { return self::$token; }
+		public static function checkout_resume_url( \WC_Order $order ): ?string { return self::$resume; }
 		public static function customer_status( \WC_Order $order ): array { return self::$status; }
 	}
 }
@@ -52,7 +56,8 @@ namespace {
 		public function set_body_params( array $body ): void { $this->body = $body; }
 	}
 	final class WP_REST_Response {
-		public function __construct( private array $data, private bool $error = false ) {}
+		public function __construct( private array $data, private bool $error = false, private array $headers = [] ) {}
+		public function get_headers(): array { return $this->headers; }
 		public function get_data(): array { return $this->data; }
 		public function is_error(): bool { return $this->error; }
 	}
@@ -128,12 +133,16 @@ namespace {
 	}
 	function get_option( string $name ): int { return '_woo_wallet_recharge_product' === $name && $GLOBALS['wallet_product'] ? 12 : 0; }
 	function wc_get_product( int $id ): WC_Product|false { return 12 === $id ? new WC_Product() : false; }
+	function get_wallet_transaction_meta( int $id, string $key ): string|false {
+		return $GLOBALS['ledger_meta'][ $id ][ $key ] ?? false;
+	}
 	function get_wallet_transaction( int $id ): ?object {
-		return 90 === $id ? (object) [ 'user_id' => 7, 'type' => 'credit', 'amount' => 200000, 'currency' => 'IRT' ] : null;
+		return 90 === $id ? (object) ( ( $GLOBALS['entry_override'] ?? [] ) + [ 'transaction_id' => 90, 'category' => 'topup', 'user_id' => 7, 'type' => 'credit', 'amount' => 200000, 'currency' => 'IRT' ] ) : null;
 	}
 	function woo_wallet_get_dashboard_url(): string { return 'https://artnovo.test/account/wallet/'; }
 	function wc_get_page_permalink( string $page ): string { return 'https://artnovo.test/account/'; }
 	function wc_get_endpoint_url( string $endpoint, string $slug, string $url ): string { return $url . $endpoint . '/' . $slug . '/'; }
+	function wc_get_price_decimals(): int { return 0; }
 	function wc_price( float $amount, array $format ): string { return number_format( $amount ) . ' تومان'; }
 	function wp_kses( string $html, array $tags ): string { return $html; }
 	function wp_kses_allowed_html( string $context ): array { return []; }
@@ -144,6 +153,7 @@ namespace {
 	function esc_html__( string $value, string $domain ): string { return esc_html( $value ); }
 	function esc_url( string $value ): string { return htmlspecialchars( $value ); }
 	function wp_nonce_field( mixed ...$unused ): void {}
+	function wp_salt( string $scheme ): string { return 'fixture-salt'; }
 	function wp_create_nonce( string $action ): string { return get_current_user_id() . '_' . $action; }
 	function wp_verify_nonce( string $nonce, string $action ): bool { return hash_equals( wp_create_nonce( $action ), $nonce ); }
 	function wp_send_json_success( mixed $payload ): never { throw new FixtureJson( true, $payload, 200 ); }
@@ -179,7 +189,7 @@ namespace {
 			static $idempotency = [];
 			$key = get_current_user_id() . ':' . $request->headers['Idempotency-Key'];
 			if ( isset( $idempotency[ $key ] ) ) {
-				return new WP_REST_Response( [ 'order_id' => $idempotency[ $key ] ] );
+				return new WP_REST_Response( [ 'order_id' => $idempotency[ $key ] ], false, [ 'Idempotent-Replay' => 'true' ] );
 			}
 			$id = count( $GLOBALS['orders'] ) + 1;
 			$idempotency[ $key ] = $id;
@@ -219,10 +229,11 @@ namespace {
 	check( ! $result->is_error() && 2 === count( $requests ), 'creation then handoff' );
 	check( $requests[0]->body === [ 'amount' => '200000', 'currency' => 'IRT', 'payment_method' => 'artnovo_gpante' ], 'native topup reads exact amount and method' );
 	check( $requests[1]->body === [ 'order_id' => 1, 'order_key' => 'synthetic-order-1', 'amount' => '200000', 'currency' => 'IRT', 'terms' => true ], 'bank receives authorized order and terms' );
-	start_direct_topup( $intent, '200000', true );
+	$replay = start_direct_topup( $intent, '200000', true );
+	check( 3 === count( $requests ) && $replay->get_data()['redirect'] === Artnovo\WalletUI\wallet_result_url( $orders[1] ), 'native replay only shows the same result without a second handoff' );
 	check( count( $orders ) === 1 && $requests[0]->headers === $requests[2]->headers && $lock_keys[2] === $lock_keys[3], 'same owner and immutable intent reuse native order' );
 	start_direct_topup( $intent, '300000', true );
-	check( count( $orders ) === 2 && $requests[0]->headers !== $requests[4]->headers, 'different amount creates a distinct intent' );
+	check( count( $orders ) === 2 && $requests[0]->headers !== $requests[3]->headers, 'different amount creates a distinct intent' );
 
 	$_GET = [ 'artnovo_topup' => '1', 'key' => 'synthetic-order-1' ];
 	check( wallet_result_order() === $orders[1], 'owner can read own result' );
@@ -236,6 +247,7 @@ namespace {
 	check( false === wallet_result_order(), 'service order cannot enter wallet result' );
 
 	$order = $orders[2];
+	Payments::$token = str_repeat( 'b', 64 );
 	foreach ( [
 		[ 'pending', 'failed_final', true, true, 0.0, 'پرداخت دوباره' ],
 		[ 'failed', 'failed_final', true, true, 0.0, 'پرداخت دوباره' ],
@@ -278,6 +290,16 @@ namespace {
 	$order->status = 'pending';
 	Payments::$status = [ 'phase' => 'open', 'can_retry' => false ];
 	$requests_before_poll = $requests;
+	Payments::$resume = 'https://example.test/same-attempt';
+	$resume_html = $poll( $request )->payload['html'];
+	check( str_contains( $resume_html, 'ادامهٔ همان پرداخت' ) && str_contains( $resume_html, Payments::$resume )
+		&& ! str_contains( $resume_html, 'artnovo_topup_retry' ), 'only the already authorized URL can resume a hosted checkout' );
+	Payments::$resume = 'https://example.test/next-attempt';
+	$revised_html = $poll( $request )->payload['html'];
+	preg_match( '/data-artnovo-wallet-topup-revision="([a-f0-9]+)"/', $resume_html, $first_revision );
+	preg_match( '/data-artnovo-wallet-topup-revision="([a-f0-9]+)"/', $revised_html, $next_revision );
+	check( $first_revision && $next_revision && $first_revision !== $next_revision, 'rotated checkout link changes the private view revision' );
+	Payments::$resume = null;
 	$waiting = $poll( $request );
 	check( $waiting->ok && str_contains( $waiting->payload['html'], 'data-artnovo-wallet-topup-view="pending:open:unpaid"' )
 		&& str_contains( $waiting->payload['html'], 'data-artnovo-wallet-topup-status-url=' )
@@ -315,6 +337,17 @@ namespace {
 		&& str_contains( $paid, 'data-artnovo-wallet-topup-status-url=' )
 		&& str_contains( $paid, 'پرداخت تأیید شد. در انتظار ثبت اعتبار' ), 'paid with no TeraWallet credit keeps a distinct pending card' );
 	$order->credit_id = 90;
+	foreach ( [ [ 'type' => 'debit' ], [ 'category' => 'cashback' ], [ 'currency' => 'USD' ], [ 'amount' => 1000 ],
+		[ 'amount' => 1000, 'original_amount' => 200000, 'original_currency' => 'IRT', 'original_rate' => 1 ],
+		[ 'amount' => 9999, 'currency' => 'USD', 'original_amount' => 200000, 'original_currency' => 'IRT', 'original_rate' => 1 ],
+		[ 'deleted' => 1 ], [ 'transaction_id' => 42 ] ] as $entry_override ) {
+		$unknown = $poll( $request )->payload['html'];
+		check( str_contains( $unknown, 'ثبت اعتبار نیاز به بررسی دارد' ) && ! str_contains( $unknown, 'artnovo_topup_retry' ), 'conflicting native credit remains trackable without another charge' );
+	}
+	unset( $entry_override );
+	$ledger_meta[90]['_type'] = 'cashback';
+	check( str_contains( $poll( $request )->payload['html'], 'ثبت اعتبار نیاز به بررسی دارد' ), 'conflicting transaction purpose prevents confirmation' );
+	$ledger_meta[90]['_type'] = 'credit_purchase';
 	$credited = $poll( $request )->payload['html'];
 	check( str_contains( $credited, 'data-artnovo-wallet-topup-view="credited:paid:paid"' )
 		&& str_contains( $credited, 'مشاهدهٔ تراکنش‌ها' ) && str_contains( $credited, '650,000 تومان' )
@@ -323,6 +356,7 @@ namespace {
 	$order->status = 'failed';
 	Payments::$status = [ 'phase' => 'failed_final', 'can_retry' => true ];
 	$failed = $poll( $request )->payload['html'];
+	check( str_contains( $failed, Payments::$token ) && str_contains( $failed, '200,000' ), 'retry carries the failed attempt and states the amount' );
 	check( str_contains( $failed, 'name="artnovo_topup_retry" value="2"' )
 		&& ! str_contains( $failed, 'data-artnovo-wallet-topup-status-url=' ), 'confirmed failure stops polling and keeps the original retry form' );
 	check( $requests === $requests_before_poll, 'status polling made no payment or order-creation requests' );

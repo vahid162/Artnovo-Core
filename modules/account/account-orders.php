@@ -30,8 +30,7 @@ foreach ( $has_orders ? $customer_orders->orders : [] as $entry ) {
 		$view = [ 'state' => 'credited' === $topup['state'] ? 'ready' : $topup['state'], 'label' => $topup['title'] ];
 		$past = in_array( $view['state'], [ 'ready', 'closed' ], true );
 	} elseif ( Core\is_service_order( $order ) && Core\bridge_available() ) {
-		$snapshot = $order->get_meta( '_wpvpn_snapshot', true );
-		$payment = null === $bank_payment && ! $order->is_paid() && is_array( $snapshot ) ? subscription_payment_presentation( $order, $snapshot ) : null;
+		$payment = null === $bank_payment && ! $order->is_paid() ? subscription_payment_presentation( $order ) : null;
 		if ( $payment ) {
 			$view = $payment;
 		} else {
@@ -43,7 +42,7 @@ foreach ( $has_orders ? $customer_orders->orders : [] as $entry ) {
 	$groups[ $past ? 'past' : 'followup' ][] = [ $order, $view, $bank_payment, $topup ];
 }
 
-$action_link = static function ( array $action, string $key, string $reference, bool $highlight = false ) use ( $wp_button_class ): void {
+$action_link = static function ( array $action, string $key, string $reference, bool $highlight = false, bool $resume = false ) use ( $wp_button_class ): void {
 	$label = $action['aria-label'] ?? '';
 	if ( '' === $label ) {
 		/* translators: %1$s Action name, %2$s Order number. */
@@ -54,7 +53,7 @@ $action_link = static function ( array $action, string $key, string $reference, 
 		$class .= ' artnovo-account-button-secondary';
 	}
 	?>
-	<a href="<?php echo esc_url( $action['url'] ); ?>" class="<?php echo esc_attr( $class ); ?>" aria-label="<?php echo esc_attr( Core\display_digits( $label ) ); ?>"><?php echo esc_html( Core\display_digits( $action['name'] ) ); ?></a>
+	<a href="<?php echo esc_url( $action['url'] ); ?>" <?php if ( $resume ) : ?>referrerpolicy="origin" <?php endif; ?>class="<?php echo esc_attr( $class ); ?>" aria-label="<?php echo esc_attr( Core\display_digits( $label ) ); ?>"><?php echo esc_html( Core\display_digits( $action['name'] ) ); ?></a>
 	<?php
 };
 
@@ -118,7 +117,7 @@ $show_column = static function ( string $name, \WC_Order $order, string $html ) 
 						</div>
 						<?php if ( isset( $columns['order-actions'] ) ) : ?>
 							<div class="artnovo-orders-actions">
-								<?php if ( $topup_action ) { $action_link( $topup_action, 'wallet-topup', $number, true ); } ?>
+								<?php if ( $topup_action ) { $action_link( $topup_action, 'wallet-topup', $number, true, $topup_action['url'] === ( $topup['resume'] ?? null ) ); } ?>
 								<?php if ( has_action( 'woocommerce_my_account_my_orders_column_order-actions' ) ) : ?>
 									<?php received_account_actions( $order, $bank_payment, $view['state'], static fn() => do_action( 'woocommerce_my_account_my_orders_column_order-actions', $order ) ); ?>
 								<?php else : ?>

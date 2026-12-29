@@ -2,8 +2,6 @@
 
 namespace Artnovo\AccountUI;
 
-use WPVPNBridge\Commerce\Orders;
-
 defined( 'ABSPATH' ) || exit;
 
 require_once dirname( __DIR__ ) . '/auth/account-auth.php';
@@ -45,23 +43,35 @@ function custom_account_page(): bool {
 		|| ( '' === $endpoint && isset( $_GET['artnovo_view'] ) && 'subscriptions' !== account_view() );
 }
 
+function guest_topup_return(): bool {
+	if ( ! is_callable( [ \ArtNovo\PayBridge\Topup::class, 'is_rest' ] ) ) {
+		return false;
+	}
+	$id = get_query_var( is_wc_endpoint_url( 'order-pay' ) ? 'order-pay' : 'order-received' );
+	$order = find_received_keyed_order( $id, $_GET['key'] ?? null );
+	return $order && $order->get_customer_id() > 0 && \ArtNovo\PayBridge\Topup::is_rest( $order )
+		&& \Artnovo\WalletUI\uses_pay_bridge( $order );
+}
+
 add_action( 'template_redirect', static function (): void {
 	global $wp;
-	if ( \Artnovo\Core\bridge_available() && function_exists( 'is_checkout' ) && is_checkout() && ! is_user_logged_in()
-		&& ( is_wc_endpoint_url( 'order-pay' ) || is_wc_endpoint_url( 'order-received' ) ) ) {
+	if ( function_exists( 'is_checkout' ) && is_checkout() && ! is_user_logged_in()
+		&& ( is_wc_endpoint_url( 'order-pay' ) || is_wc_endpoint_url( 'order-received' ) )
+		&& ( \Artnovo\Core\bridge_available() || guest_topup_return() ) ) {
 		nocache_headers();
 		$request = is_string( $_SERVER['REQUEST_URI'] ?? null ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
 		$return = account_auth_destination( home_url( $request ) );
-		wp_safe_redirect( add_query_arg( 'artnovo_redirect', $return, wc_get_page_permalink( 'myaccount' ) ) );
+		wp_safe_redirect( add_query_arg( 'artnovo_redirect', rawurlencode( $return ), wc_get_page_permalink( 'myaccount' ) ) );
 		exit;
 	}
 	if ( ! function_exists( 'is_account_page' ) || ! is_account_page() ) {
 		return;
 	}
-	if ( ! is_user_logged_in() && is_wc_endpoint_url( 'view-order' ) ) {
+	if ( ! is_user_logged_in() && ( is_wc_endpoint_url( 'view-order' )
+		|| ( is_wc_endpoint_url( 'woo-wallet' ) && isset( $_GET['artnovo_topup'] ) ) ) ) {
 		$request = is_string( $_SERVER['REQUEST_URI'] ?? null ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
 		$return = account_auth_destination( home_url( $request ) );
-		wp_safe_redirect( add_query_arg( 'artnovo_redirect', $return, wc_get_page_permalink( 'myaccount' ) ) );
+		wp_safe_redirect( add_query_arg( 'artnovo_redirect', rawurlencode( $return ), wc_get_page_permalink( 'myaccount' ) ) );
 		exit;
 	}
 	nocache_headers();
@@ -140,7 +150,8 @@ add_action( 'wp_enqueue_scripts', static function (): void {
 			$dependencies[] = 'wpvpn-subscriptions';
 		}
 	}
-	if ( is_user_logged_in() && file_exists( __DIR__ . '/jquery.qrcode.min.js' ) ) {
+	$connection_tools = \Artnovo\Core\bridge_available() && ( received_page() || ( $signed_in_account && 'subscriptions' === account_view() ) );
+	if ( $connection_tools && is_user_logged_in() && file_exists( __DIR__ . '/jquery.qrcode.min.js' ) ) {
 		wp_enqueue_script( 'artnovo-account-qr', plugins_url( 'jquery.qrcode.min.js', __FILE__ ), [ 'jquery' ], (string) filemtime( __DIR__ . '/jquery.qrcode.min.js' ), true );
 		$dependencies[] = 'artnovo-account-qr';
 	}
@@ -198,46 +209,48 @@ foreach ( [ 'woocommerce_order_item_name', 'woocommerce_order_item_quantity_html
 }
 
 /** Describe the existing purchase without changing how it can be paid or fulfilled. */
-function subscription_payment_presentation( \WC_Order $order, array $snapshot ): ?array {
-	$track = received_tracking_url( $order );
-	if ( $order->has_status( [ 'cancelled', 'refunded', 'trash' ] ) || (float) $order->get_total_refunded() > 0 ) {
-		return [ 'state' => 'closed', 'label' => 'خرید بسته شده است', 'action_url' => $order->get_view_order_url(), 'action_label' => 'مشاهدهٔ جزئیات خرید' ];
-	}
-	if ( ! class_exists( Orders::class ) || ! Orders::matches_purchase( $order, $snapshot ) ) {
-		return [ 'state' => 'review', 'label' => 'خرید نیاز به بررسی دارد', 'action_url' => $order->get_view_order_url(), 'action_label' => 'پیگیری خرید' ];
-	}
-	$wallet_state = received_deferred_wallet_state( $order );
-	if ( null !== $wallet_state ) {
-		$topup = 'wallet_insufficient' === $wallet_state['state'] ? received_wallet_topup_action() : null;
-		return [ 'state' => $wallet_state['state'], 'label' => $wallet_state['title'],
-			'action_url' => $topup['url'] ?? $track . '#artnovo-received-status', 'action_label' => $topup['name'] ?? 'بررسی وضعیت پرداخت' ];
-	}
-	if ( $order->is_paid() ) {
+function subscription_payment_presentation( \WC_Order $order, ?array $operation = null, ?array $bank_payment = null ): ?array {
+	$bank_payment ??= received_bank_payment( $order );
+	// Only the native per-unit controls can establish readiness on a subscription card.
+	$view = received_purchase_state( $order, [ 'links' => [] ], $bank_payment ) ?? received_waiting_fulfillment( $bank_payment, $operation );
+	if ( ! $view ) {
 		return null;
 	}
-	$bank_payment = received_bank_payment( $order );
+	$track = received_tracking_url( $order );
+	$state = $view['state'];
+	if ( 'closed' === $state ) {
+		return [ 'state' => 'closed', 'label' => 'خرید بسته شده است', 'action_url' => $order->get_view_order_url(), 'action_label' => 'مشاهدهٔ جزئیات خرید' ];
+	}
+	if ( in_array( $state, [ 'review', 'unavailable', 'wallet_review' ], true ) ) {
+		return [ 'state' => 'unavailable' === $state ? 'review' : $state, 'label' => $view['title'],
+			'action_url' => add_query_arg( 'order', $order->get_id(), account_url( 'support' ) ), 'action_label' => 'پیگیری با پشتیبانی' ];
+	}
+	if ( 'paid_waiting_fulfillment' === $state ) {
+		return [ 'state' => 'issuing', 'label' => $view['title'], 'action_url' => $track, 'action_label' => 'پیگیری آماده‌سازی' ];
+	}
+	if ( in_array( $state, [ 'wallet_pending', 'wallet_insufficient' ], true ) ) {
+		$topup = 'wallet_insufficient' === $state ? received_wallet_topup_action() : null;
+		return [ 'state' => $state, 'label' => $view['title'],
+			'action_url' => $topup['url'] ?? $track . '#artnovo-received-status', 'action_label' => $topup['name'] ?? 'بررسی وضعیت پرداخت' ];
+	}
 	$wallet_retry_blocker = received_wallet_retry_blocker( $order, $bank_payment );
 	if ( $wallet_retry_blocker ) {
 		return [ 'state' => 'pending', 'label' => 'سهم کیف پول سفارش دیگر در انتظار تسویه است',
 			'action_url' => $wallet_retry_blocker->get_view_order_url(), 'action_label' => 'پیگیری سفارش در انتظار' ];
 	}
-	if ( received_bank_cancelled( $bank_payment ?? [] ) ) {
+	if ( 'failed' === $state && 'failed_final' === ( $bank_payment['phase'] ?? '' ) ) {
 		$retry = received_bank_retry( $order, $bank_payment );
-		return [ 'state' => 'pending', 'label' => BANK_CANCELLED_TITLE, 'action_url' => $retry ? $order->get_checkout_payment_url() : $track,
-			'action_label' => $retry ? 'پرداخت مجدد همین سفارش' : 'پیگیری سفارش' ];
+		return [ 'state' => 'pending', 'label' => $view['title'],
+			'action_url' => $retry ? $order->get_checkout_payment_url() : add_query_arg( 'order', $order->get_id(), account_url( 'support' ) ),
+			'action_label' => $retry ? 'پرداخت مجدد همین سفارش' : 'پیگیری با پشتیبانی' ];
 	}
-	if ( $order->has_status( 'failed' ) ) {
-		return [ 'state' => 'pending', 'label' => 'پرداخت کامل نشده است', 'action_url' => $track, 'action_label' => 'بررسی وضعیت پرداخت' ];
+	if ( 'receipt' === $state ) {
+		return [ 'state' => 'receipt', 'label' => 'رسید در حال بررسی', 'action_url' => $track . '#artnovo-received-status', 'action_label' => 'بررسی وضعیت پرداخت' ];
 	}
-	if ( 'bacs' === $order->get_payment_method() ) {
-		if ( received_receipt_exists( $order ) ) {
-			return [ 'state' => 'receipt', 'label' => 'رسید در حال بررسی', 'action_url' => $track . '#artnovo-received-status', 'action_label' => 'بررسی وضعیت پرداخت' ];
-		}
-		if ( received_receipt_can_upload( $order ) ) {
-			return [ 'state' => 'transfer', 'label' => 'رسید ارسال نشده', 'action_url' => $track, 'action_label' => 'واریز و ارسال رسید' ];
-		}
+	if ( ! empty( $view['transfer'] ) ) {
+		return [ 'state' => 'transfer', 'label' => 'رسید ارسال نشده', 'action_url' => $track, 'action_label' => 'واریز و ارسال رسید' ];
 	}
-	return [ 'state' => 'pending', 'label' => 'در انتظار تأیید پرداخت', 'action_url' => $track, 'action_label' => 'بررسی وضعیت پرداخت' ];
+	return [ 'state' => 'pending', 'label' => $view['title'], 'action_url' => $track, 'action_label' => 'بررسی وضعیت پرداخت' ];
 }
 
 function subscription_delivery_presentation( \WC_Order $order, ?array $stage, int $expiry, string $buy_url, string $buy_label, string $support ): array {
@@ -286,10 +299,11 @@ function decorate_subscriptions( string $html ): string {
 			continue;
 		}
 		if ( ! isset( $contexts[ $id ] ) ) {
+			$operation = $store?->get_by_order( $id );
 			$contexts[ $id ] = [
-				$store?->get_by_order( $id ),
+				$operation,
 				$store?->get_units( $id ) ?? [],
-				subscription_payment_presentation( $order, $snapshot ),
+				subscription_payment_presentation( $order, $operation ),
 			];
 		}
 		$number = ( $unit_numbers[ $id ] ?? 0 ) + 1;
@@ -299,7 +313,7 @@ function decorate_subscriptions( string $html ): string {
 		$expiry = (int) ( $stage['expires_at'] ?? 0 );
 		$product = wc_get_product( $snapshot['product_id'] ?? 0 );
 		$can_buy = $product && $product->is_in_stock() && $product->is_purchasable()
-			&& function_exists( '\Artnovo\PlanCheckout\wizard_url' );
+			&& function_exists( '\Artnovo\PlanCheckout\wizard_choice_url' ) && \Artnovo\PlanCheckout\is_plan( $product );
 		$usage = apply_filters( 'artnovo_account_subscription_usage', null, $order, $number );
 		if ( ! is_array( $usage ) || ! is_int( $usage['used_bytes'] ?? null ) || ! is_int( $usage['remaining_bytes'] ?? null )
 			|| $usage['used_bytes'] < 0 || $usage['remaining_bytes'] < 0 ) {
@@ -308,7 +322,7 @@ function decorate_subscriptions( string $html ): string {
 			$usage = [ 'used_bytes' => $usage['used_bytes'], 'remaining_bytes' => $usage['remaining_bytes'] ];
 		}
 		$renew = apply_filters( 'artnovo_account_subscription_renewal_url', '', $order, $number );
-		$buy = $can_buy ? \Artnovo\PlanCheckout\wizard_url( $product->get_id() ) : home_url( '/#artnovo-categories' );
+		$buy = $can_buy ? \Artnovo\PlanCheckout\wizard_choice_url( $product->get_id() ) : home_url( '/#artnovo-categories' );
 		$buy_label = $can_buy ? 'خرید دوبارهٔ این پلن' : 'انتخاب پلن جدید';
 		$support = add_query_arg( 'order', $id, account_url( 'support' ) );
 		$data = [

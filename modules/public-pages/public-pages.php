@@ -163,7 +163,7 @@ function product_card( \WC_Product $product ): void {
 		<?php if ( '' !== $period ) : ?><p class="artnovo-public-period"><?php echo esc_html( $period ); ?></p><?php endif; ?>
 		<?php if ( '' !== $price ) : ?><div class="artnovo-public-price"><?php echo Core\display_number_html( wp_kses( $price, wp_kses_allowed_html( 'post' ) + [ 'bdi' => [] ] ), true ); ?></div><?php endif; ?>
 		<?php if ( $purchasable ) : ?>
-			<a class="artnovo-public-button" href="<?php echo esc_url( PlanCheckout\wizard_url( $product->get_id() ) ); ?>">انتخاب پلن</a>
+			<a class="artnovo-public-button" href="<?php echo esc_url( PlanCheckout\wizard_choice_url( $product->get_id() ) ); ?>">انتخاب پلن</a>
 		<?php endif; ?>
 		<a class="artnovo-public-details" href="<?php echo esc_url( $product->get_permalink() ); ?>"><?php echo $is_plan ? 'جزئیات پلن' : 'جزئیات محصول'; ?></a>
 	</article>

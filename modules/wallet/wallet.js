@@ -88,8 +88,17 @@
 					stop(true);
 					return;
 				}
-				if (next.dataset.artnovoWalletTopupView === card.dataset.artnovoWalletTopupView) return;
+				if (next.dataset.artnovoWalletTopupView === card.dataset.artnovoWalletTopupView
+					&& next.dataset.artnovoWalletTopupRevision === card.dataset.artnovoWalletTopupRevision) return;
 
+				if (next.dataset.state === 'credited') {
+					// Re-read the dashboard, balance and statement together via GET, never replay the form.
+					stop();
+					const target = new URL(window.location.href);
+					target.hash = '';
+					window.location.replace(target.href);
+					return;
+				}
 				const restoreFocus = card.contains(document.activeElement);
 				card.replaceWith(next);
 				card = next;

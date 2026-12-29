@@ -2,6 +2,7 @@
 
 namespace Artnovo\WalletUI;
 
+use ArtNovo\PayBridge\Payments;
 use ArtNovo\PayBridge\Topup;
 use function Artnovo\PlanCheckout\checkout_post_value;
 use function Artnovo\PlanCheckout\wizard_otp_key;
@@ -88,12 +89,12 @@ add_filter( 'artnovo_gpante_topup_return_url', static function ( string $url, \W
 	return owns_topup( $order ) ? wallet_result_url( $order ) : $url;
 }, 10, 2 );
 
-function topup_pay( \WC_Order $order, string $amount, bool $terms ): mixed {
+function topup_pay( \WC_Order $order, string $amount, bool $terms, string $token = '' ): mixed {
 	$request = new \WP_REST_Request( 'POST', TOPUP_PAY_ROUTE );
 	$request->set_body_params( [
 		'order_id' => $order->get_id(), 'order_key' => $order->get_order_key(),
 		'amount' => $amount, 'currency' => $order->get_currency(), 'terms' => $terms,
-	] );
+	] + ( '' === $token ? [] : [ 'retry_token' => $token ] ) );
 	return rest_do_request( $request );
 }
 
@@ -120,10 +121,15 @@ function start_direct_topup( string $intent, string $amount, bool $terms ): mixe
 	if ( ! owns_topup( $order ) || $order->get_currency() !== $currency ) {
 		return new \WP_Error( 'artnovo_topup_order', 'سفارش شارژ قابل پیگیری نیست.' );
 	}
+	$headers = array_change_key_case( $created->get_headers() );
+	if ( 'true' === ( $headers['idempotent-replay'] ?? '' ) ) {
+		// A replay only recovers this order, even if an earlier bank attempt has already failed.
+		return new \WP_REST_Response( [ 'redirect' => wallet_result_url( $order ) ] );
+	}
 	return topup_pay( $order, $amount, $terms );
 }
 
-function render_direct_topup_form( \WC_Order|false $retry = false, string $retry_label = 'پرداخت دوباره' ): void {
+function render_direct_topup_form( \WC_Order|false $retry = false, string $retry_label = 'پرداخت دوباره', string $token = '' ): void {
 	$currency = get_woocommerce_currency();
 	$settings = woo_wallet()->settings_api;
 	$minimum = max( 1, Topup::minimum_amount( $currency ), (int) ceil( (float) $settings->get_option( 'min_topup_amount', '_wallet_settings_general', 0 ) ) );
@@ -133,6 +139,7 @@ function render_direct_topup_form( \WC_Order|false $retry = false, string $retry
 	<div class="woo-wallet-form-wrapper">
 		<form method="post" action="<?php echo esc_url( $retry ? wallet_result_url( $retry ) : wallet_url( 'add' ) ); ?>">
 			<?php if ( $retry ) : ?>
+				<input type="hidden" name="artnovo_topup_attempt" value="<?php echo esc_attr( $token ); ?>">
 				<input type="hidden" name="artnovo_topup_retry" value="<?php echo esc_attr( $retry->get_id() ); ?>">
 			<?php else : ?>
 				<input type="hidden" name="artnovo_topup_intent" value="<?php echo esc_attr( wp_is_uuid( $intent, 4 ) ? $intent : wp_generate_uuid4() ); ?>">
@@ -252,7 +259,13 @@ add_action( 'template_redirect', static function (): void {
 		if ( ! $order || $retry !== (string) $order->get_id() ) {
 			return;
 		}
-		$result = topup_pay( $order, preg_replace( '/\.0+$/D', '', (string) $order->get_total( 'edit' ) ), $terms );
+		$view = topup_presentation( $order );
+		$token = checkout_post_value( 'artnovo_topup_attempt' );
+		if ( ! $view['payment'] || ! hash_equals( $view['token'], $token ) ) {
+			wp_safe_redirect( wallet_result_url( $order ), 303 );
+			exit;
+		}
+		$result = topup_pay( $order, preg_replace( '/\.0+$/D', '', (string) $order->get_total( 'edit' ) ), $terms, $token );
 	} else {
 		$result = start_direct_topup( $intent, checkout_post_value( 'artnovo_topup_amount' ), $terms );
 	}
@@ -375,15 +388,47 @@ add_action( 'woocommerce_after_checkout_form', static function () use ( &$legacy
 }, 10 );
 
 function credited_transaction( \WC_Order $order ): ?object {
-	$id = absint( $order->get_meta( '_wallet_payment_transaction_id' ) );
-	if ( ! $id || ! $order->get_meta( '_wc_wallet_purchase_credited' ) || ! function_exists( 'get_wallet_transaction' )
+	$reference = $order->get_meta( '_wallet_payment_transaction_id' );
+	$id = is_int( $reference ) || is_string( $reference ) ? (int) $reference : 0;
+	if ( $id < 1 || (string) $id !== (string) $reference || ! $order->get_meta( '_wc_wallet_purchase_credited' ) || ! function_exists( 'get_wallet_transaction' )
 		|| ! $order->is_paid() || (float) $order->get_total_refunded() > 0 ) {
 		return null;
 	}
+	if ( uses_pay_bridge( $order ) && is_callable( [ Topup::class, 'credit_entry' ] )
+		&& is_callable( [ Topup::class, 'is_rest' ] ) && Topup::is_rest( $order ) ) {
+		return Topup::credit_entry( $order );
+	}
+
+	// Native checkout orders can have coupons, fees and a different ledger currency.
 	$entry = get_wallet_transaction( $id );
-	return is_object( $entry ) && $order->get_customer_id() === (int) ( $entry->user_id ?? 0 )
-		&& 'credit' === ( $entry->type ?? '' ) && empty( $entry->deleted )
-		&& (float) ( $entry->amount ?? 0 ) > 0 && ! empty( $entry->currency ) ? $entry : null;
+	if ( ! is_object( $entry ) || $id !== (int) ( $entry->transaction_id ?? 0 )
+		|| $order->get_customer_id() !== (int) ( $entry->user_id ?? 0 ) || ! empty( $entry->deleted )
+		|| ( isset( $entry->blog_id ) && (int) $entry->blog_id !== get_current_blog_id() )
+		|| 'credit' !== ( $entry->type ?? '' ) || 'topup' !== ( $entry->category ?? '' )
+		|| empty( $entry->currency ) || (float) ( $entry->amount ?? 0 ) <= 0
+		|| ( $entry->original_currency ?? $entry->currency ) !== $order->get_currency() ) {
+		return null;
+	}
+	$purpose = function_exists( 'get_wallet_transaction_meta' ) ? get_wallet_transaction_meta( $id, '_type' ) : false;
+	if ( false !== $purpose && 'credit_purchase' !== $purpose ) {
+		return null;
+	}
+	$amount = (float) ( $entry->original_amount ?? $entry->amount );
+	$converted = $entry->currency !== $order->get_currency();
+	$rate = (float) ( $entry->original_rate ?? 1 );
+	$precision = is_callable( [ \WOO_Wallet_Helper::class, 'get_ledger_decimals' ] )
+		? \WOO_Wallet_Helper::get_ledger_decimals() : wc_get_price_decimals();
+	if ( $rate <= 0 || ( $converted && ! isset( $entry->original_amount, $entry->original_rate ) )
+		|| ( ! $converted && 1.0 !== $rate ) || abs( round( $amount * $rate, $precision ) - (float) $entry->amount ) > 0.00000001 ) {
+		return null;
+	}
+	$gross = (float) $order->get_total();
+	if ( is_callable( [ \WOO_Wallet_Helper::class, 'get_topup_credit_amount' ] ) && has_recharge_product() ) {
+		$gross = \WOO_Wallet_Helper::get_topup_credit_amount( $order, (int) get_option( '_woo_wallet_recharge_product' ) );
+	}
+	$fee = (float) $order->get_meta( '_wc_wallet_purchase_gateway_charge' );
+	return $amount > 0 && $fee >= 0 && ( abs( $amount - ( $gross - $fee ) ) <= 0.00000001
+		|| abs( $amount - $gross * ( 1 - $fee / 100 ) ) <= 0.00000001 ) ? $entry : null;
 }
 
 function topup_presentation( \WC_Order $order ): array {
@@ -403,22 +448,27 @@ function topup_presentation( \WC_Order $order ): array {
 		null !== $entry => [ 'credited', 'شارژ کیف پول انجام شد', 'مبلغ شارژ به کیف پول اضافه شد.' ],
 		$managed && ! $paid && 'failed_final' === $phase => [ 'failed', 'cancelled_by_user' === ( $bank['reason'] ?? '' ) ? 'پرداخت شارژ لغو شد' : 'پرداخت شارژ ناموفق بود', 'پرداخت این سفارش تکمیل نشد.' ],
 		! $managed && $order->has_status( 'failed' ) => [ 'failed', 'پرداخت شارژ ناموفق بود', 'پرداخت این سفارش تکمیل نشد.' ],
-		$paid && ( ! $managed || 'paid' === $phase ) && $order->get_meta( '_wc_wallet_purchase_credited' ) => [ 'closed', 'پرداخت شارژ ثبت شد', 'موجودی و تراکنش‌های ثبت‌شده را در کیف پول ببینید.' ],
+		$paid && $order->get_meta( '_wc_wallet_purchase_credited' ) => [ 'pending', 'ثبت اعتبار نیاز به بررسی دارد', 'تراکنش این شارژ قابل تأیید نیست. همین سفارش را پیگیری کنید.' ],
 		$paid && ( ! $managed || 'paid' === $phase ) => [ 'pending', 'پرداخت تأیید شد. در انتظار ثبت اعتبار', 'وضعیت ثبت اعتبار این شارژ را پیگیری کنید.' ],
 		$managed && ! $paid && 'none' === $phase && $order->needs_payment() => [ 'unpaid', 'پرداخت شارژ شروع نشده است', 'پرداخت را از همین سفارش ادامه دهید.' ],
 		'review' === $phase => [ 'pending', 'پرداخت شارژ نیاز به بررسی دارد', 'وضعیت همین شارژ را پیگیری کنید.' ],
 		default => [ 'pending', 'شارژ در انتظار تأیید پرداخت است', 'پس از تأیید پرداخت، وضعیت شارژ به‌روز می‌شود.' ],
 	};
 	$retry = 'failed' === $state && 'failed_final' === $phase && true === ( $bank['can_retry'] ?? false ) && $order->needs_payment();
-	$payment = ( $retry || 'unpaid' === $state ) && direct_topup_available();
+	$bound = is_callable( [ Payments::class, 'topup_retry_token' ] );
+	$token = $retry && $bound ? Payments::topup_retry_token( $order ) : '';
+	$payment = ( ( $retry && ( ! $bound || '' !== $token ) ) || 'unpaid' === $state ) && direct_topup_available();
+	$resume = $managed && ! $paid && 'pending' === $state && 'open' === $phase
+		&& is_callable( [ Payments::class, 'checkout_resume_url' ] ) ? Payments::checkout_resume_url( $order ) : null;
 	$action = match ( true ) {
 		'credited' === $state => [ 'url' => wallet_url( 'statement' ), 'name' => 'مشاهدهٔ تراکنش‌ها' ],
 		$payment => [ 'url' => wallet_result_url( $order ), 'name' => $retry ? 'پرداخت دوباره' : 'ادامهٔ پرداخت' ],
+		! empty( $resume ) => [ 'url' => $resume, 'name' => 'ادامهٔ همان پرداخت' ],
 		$managed && in_array( $state, [ 'pending', 'unpaid' ], true ) => [ 'url' => wallet_result_url( $order ), 'name' => 'پیگیری وضعیت' ],
 		default => null,
 	};
 
-	return compact( 'entry', 'managed', 'phase', 'state', 'title', 'copy', 'payment', 'action' );
+	return compact( 'entry', 'managed', 'phase', 'state', 'title', 'copy', 'payment', 'action', 'token', 'resume' );
 }
 
 function render_amount( string $label, string $html ): void {
@@ -458,15 +508,16 @@ add_action( 'wc_ajax_artnovo_wallet_topup_status', static function (): void {
 
 function render_topup_result( \WC_Order $order, bool $in_wallet ): void {
 	[ 'entry' => $entry, 'managed' => $managed, 'phase' => $phase, 'state' => $state, 'title' => $title, 'copy' => $copy,
-		'payment' => $payment, 'action' => $action ] = topup_presentation( $order );
+		'payment' => $payment, 'action' => $action, 'token' => $token, 'resume' => $resume ] = topup_presentation( $order );
 	$show_balance = $entry && function_exists( 'woo_wallet' ) && is_callable( [ woo_wallet()->wallet, 'get_wallet_balance' ] );
 	$poll = $in_wallet && 'pending' === $state && ( 'open' === $phase || ( 'paid' === $phase && $order->is_paid() ) )
 		&& has_recharge_product();
 	$view = $state . ':' . $phase . ':' . ( $order->is_paid() ? 'paid' : 'unpaid' );
+	$revision = hash_hmac( 'sha256', serialize( [ $title, $copy, $action, $token ] ), wp_salt( 'nonce' ) );
 	?>
 	<section class="artnovo-wallet-panel artnovo-wallet-result" dir="rtl" data-state="<?php echo esc_attr( $state ); ?>"
 		<?php if ( $managed ) : ?>data-artnovo-wallet-bank<?php endif; ?>
-		<?php if ( $in_wallet ) : ?>data-artnovo-wallet-topup-view="<?php echo esc_attr( $view ); ?>"<?php endif; ?>
+		<?php if ( $in_wallet ) : ?>data-artnovo-wallet-topup-view="<?php echo esc_attr( $view ); ?>" data-artnovo-wallet-topup-revision="<?php echo esc_attr( $revision ); ?>"<?php endif; ?>
 		<?php if ( $poll ) : ?>
 			data-artnovo-wallet-topup-status-url="<?php echo esc_url( \WC_AJAX::get_endpoint( 'artnovo_wallet_topup_status' ) ); ?>"
 			data-artnovo-wallet-topup-status-order="<?php echo esc_attr( (string) $order->get_id() ); ?>"
@@ -478,16 +529,23 @@ function render_topup_result( \WC_Order $order, bool $in_wallet ): void {
 		<p><?php echo esc_html( $copy ); ?></p>
 		<?php if ( $entry ) : render_amount( 'مبلغ ثبت‌شده در کیف پول', price( $entry->amount, (string) $entry->currency ) ); endif; ?>
 		<?php if ( $show_balance ) : render_amount( 'موجودی فعلی کیف پول', \Artnovo\Core\display_number_html( wp_kses_post( woo_wallet()->wallet->get_wallet_balance( $order->get_customer_id() ) ), true ) ); endif; ?>
+		<?php if ( $payment || $resume ) :
+			render_amount( 'مبلغ قابل پرداخت', price( $order->get_total(), $order->get_currency() ) );
+			$gateway = function_exists( 'wc_get_payment_gateway_by_order' ) ? wc_get_payment_gateway_by_order( $order ) : false;
+			$method = $gateway ? $gateway->get_title() : $order->get_payment_method_title();
+			if ( $method ) : ?><p><?php echo esc_html( wp_strip_all_tags( $method ) ); ?></p><?php endif; ?>
+		<?php endif; ?>
 		<?php if ( $in_wallet && $payment ) : ?>
-			<?php render_direct_topup_form( $order, $action['name'] ); ?>
+			<?php render_direct_topup_form( $order, $action['name'], $token ); ?>
 		<?php elseif ( $action && ( $in_wallet || $managed ) ) : ?>
-			<a class="artnovo-wallet-primary" href="<?php echo esc_url( $action['url'] ); ?>"><?php echo esc_html( $action['name'] ); ?></a>
+			<a class="artnovo-wallet-primary" referrerpolicy="strict-origin" href="<?php echo esc_url( $action['url'] ); ?>"><?php echo esc_html( $action['name'] ); ?></a>
 		<?php elseif ( 'pending' === $state ) : ?>
 			<a class="artnovo-wallet-primary" href="<?php echo esc_url( $in_wallet ? wallet_result_url( $order ) : $order->get_checkout_order_received_url() ); ?>">پیگیری وضعیت</a>
 		<?php elseif ( ! $in_wallet ) : ?>
 			<a class="artnovo-wallet-primary" href="<?php echo esc_url( wallet_url() ); ?>">بازگشت به کیف پول</a>
 		<?php endif; ?>
 		<?php if ( $poll ) : ?>
+			<?php if ( $resume ) : ?><a class="artnovo-wallet-back" href="<?php echo esc_url( wallet_result_url( $order ) ); ?>">پیگیری وضعیت</a><?php endif; ?>
 			<p data-artnovo-wallet-topup-poll-expired role="status" hidden>بررسی خودکار متوقف شد. وضعیت همین شارژ را دوباره پیگیری کنید.</p>
 		<?php endif; ?>
 		<a class="artnovo-wallet-back" href="<?php echo esc_url( $order->get_view_order_url() ); ?>">جزئیات سفارش <?php echo esc_html( \Artnovo\Core\display_digits( $order->get_order_number() ) ); ?></a>
@@ -554,7 +612,7 @@ function render_topup_order( \WC_Order $order ): void {
 		</dl>
 		<p><?php echo esc_html( $copy ); ?></p>
 		<?php if ( $action ) : ?>
-			<a class="artnovo-wallet-primary" href="<?php echo esc_url( $action['url'] ); ?>"><?php echo esc_html( $action['name'] ); ?></a>
+			<a class="artnovo-wallet-primary" referrerpolicy="strict-origin" href="<?php echo esc_url( $action['url'] ); ?>"><?php echo esc_html( $action['name'] ); ?></a>
 		<?php elseif ( ! $managed && $order->needs_payment() ) : ?>
 			<a class="artnovo-wallet-primary" href="<?php echo esc_url( $order->get_checkout_payment_url() ); ?>">ادامهٔ پرداخت شارژ</a>
 		<?php endif; ?>

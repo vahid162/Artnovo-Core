@@ -1,11 +1,45 @@
 'use strict';
 
+// Also exercise the wallet return page in the checkout suite.
+require('./wallet-status.js');
+
 // Execute the production closure's summary function against an isolated native DOM fixture.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../modules/home/artnovo-home-wizard.js'), 'utf8');
+const externalChoice = fs.readFileSync(path.join(__dirname, '../modules/checkout/plan-choice.js'), 'utf8');
+{
+	const events = new Map();
+	const submitted = [];
+	const field = { value: '' };
+	const form = { action: 'https://example.test/', elements: { namedItem: () => field }, submit: () => submitted.push(field.value) };
+	new vm.Script(externalChoice).runInNewContext({
+		URL, location: { origin: 'https://example.test' },
+		document: {
+			querySelector: () => form, addEventListener: (name, handler) => events.set(name, handler),
+			removeEventListener: (name) => events.delete(name)
+		},
+		window: { addEventListener: (name, handler) => events.set(name, handler) }
+	});
+	const link = 'https://example.test/?artnovo_plan=26&artnovo_choose=1#artnovo-order';
+	const click = (href, extra = {}) => {
+		const event = { button: 0, target: { closest: () => ({ href, hasAttribute: () => false }) },
+			preventDefault() { this.defaultPrevented = true; }, ...extra };
+		events.get('click')?.(event);
+		return Boolean(event.defaultPrevented);
+	};
+	assert.equal(click(link, { ctrlKey: true }), false);
+	for (const ignored of ['http://%', link.replace('&artnovo_choose=1', ''), link.replace('26', '26x'),
+		link.replace('example.test', 'external.test'), link.replace('/?', '/other/?')]) assert.equal(click(ignored), false);
+	assert.deepEqual(submitted, []);
+	assert.equal(click(link), true);
+	assert.equal(click(link), true);
+	assert.deepEqual(submitted, ['26'], 'دو کلیک انتخاب پلن فقط یک بار فرم مشترک حساب و فروشگاه را می‌فرستد');
+	events.get('pageshow')({ persisted: true });
+	assert.equal(click(link), false, 'بازگشت از حافظهٔ مرورگر فرم قدیمی را دوباره نمی‌فرستد');
+}
 const start = source.indexOf('\tfunction syncPaymentButton(');
 const end = source.indexOf('\n\tfunction refreshOrderReview(', start);
 assert.ok(start >= 0 && end > start, 'تابع واقعی همگام‌سازی در کد تولید وجود دارد');
@@ -118,8 +152,11 @@ class Element {
 	}
 	addEventListener(type, listener) { this.listeners.set(type, [...this.listeners.get(type) ?? [], listener]); }
 	click(modifiers = {}) {
-		const event = { button: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...modifiers };
-		for (const listener of this.listeners.get('click') ?? []) listener(event);
+		const event = { target: this, button: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
+			stopPropagation() { this.cancelBubble = true; }, ...modifiers };
+		for (let node = this; node && !event.cancelBubble; node = node.parentElement) {
+			for (const listener of node.listeners.get('click') ?? []) listener(event);
+		}
 		return event;
 	}
 }
@@ -178,6 +215,11 @@ const original = table('۹۲۳٬۰۰۰', [
 	el('tr', { class: 'extension-heading' }, el('th', {}, 'ردیف بدون مبلغ'))
 ]);
 const state = fixture(original);
+const body = el('body', {}, state.nativeCheckout, state.adjustments);
+let couponRequests = 0;
+body.addEventListener('click', ({ target }) => {
+	if (target.dataset.coupon) couponRequests++;
+});
 const nativeAmount = original.querySelector('.order-total td').childNodes[0];
 assert.equal(sync(state), true);
 assert.equal(state.totals[0].textContent, '۹۲۳٬۰۰۰ تومان', 'مبلغ نهایی عین خروجی ووکامرس است، نه جمع جزء یا قیمت ضرب تعداد');
@@ -195,10 +237,12 @@ const visibleCoupon = state.adjustments.querySelector('.woocommerce-remove-coupo
 assert.equal(visibleCoupon.tabIndex, 0, 'پیوند حذف نمایشی همچنان با صفحه‌کلید قابل دسترس است');
 assert.equal(visibleCoupon.click().defaultPrevented, true);
 assert.equal(originalRemovals, 1, 'حذف کوپن به handler بومی واگذار می‌شود');
+assert.equal(couponRequests, 1, 'یک کلیک نمایشی فقط یک بار به پردازشگر ووکامرس می‌رسد');
 for (const modifier of ['ctrlKey', 'metaKey', 'shiftKey', 'altKey']) {
 	assert.equal(visibleCoupon.click({ [modifier]: true }).defaultPrevented, false);
 }
 assert.equal(originalRemovals, 1, 'کلیک‌های دارای کلید کمکی به زور به حذف تبدیل نمی‌شوند');
+assert.equal(couponRequests, 1);
 
 const replacementCoupon = coupon();
 let replacementRemovals = 0;
@@ -207,6 +251,7 @@ const replacement = table('۸۰۰٬۰۰۰', [row('cart-discount', 'تخفیف ب
 state.nativeCheckout.replaceChildren(replacement);
 visibleCoupon.click();
 assert.equal(replacementRemovals, 1, 'پس از تعویض fragment، حذف به پیوند جدید native می‌رسد');
+assert.equal(couponRequests, 2);
 assert.equal(originalRemovals, 1, 'مرجع قدیمی fragment دوباره استفاده نمی‌شود');
 assert.equal(sync(state), true);
 assert.equal(state.totals[0].textContent, '۸۰۰٬۰۰۰ تومان');
@@ -231,6 +276,8 @@ assert.equal(walletOptIn.querySelector('.wallet-pay-partial input'), nativeWalle
 assert.equal(nativeWalletCheckbox.labels[0].textContent.trim(), 'استفاده از اعتبار کیف پول تا ۶۰٬۰۰۰ تومان');
 assert.equal(nativeWalletCheckbox.hasAttribute('tabindex'), false, 'کنترل اصلی کیف پول در مسیر صفحه‌کلید باقی می‌ماند');
 assert.equal(walletCoupon.tabIndex, 0, 'پیوند کوپن در جدول بومی قابل دسترس است');
+walletCoupon.click();
+assert.equal(couponRequests, 3, 'با ردیف کیف پول نیز یک درخواست بومی ارسال می‌شود');
 assert.equal(walletOptIn.querySelector('.product-quantity').textContent, '× ۲');
 assert.equal(walletOptIn.querySelector('.order-total td').textContent, '90,000 تومان');
 assert.equal(paymentButton.textContent, 'پرداخت ۹۰٬۰۰۰ تومان');
@@ -419,7 +466,7 @@ const queueFixture = ({ signedIn = false } = {}) => {
 		form: signedIn ? null : select, prepare: signedIn ? select : null, selectionForm: select,
 		nativeHost, nativeCheckout: null, nativeRefreshAllowed: false, nativeAssetsFailed: false,
 		preparationPanel: { hidden: true, dataset: {} },
-		preparationStatus: { dataset: { artnovoPrepareMessage: 'در حال دریافت روش‌های پرداخت…' } }, retryPrepare: {},
+		preparationStatus: { dataset: { artnovoPrepareMessage: 'در حال دریافت روش‌های پرداخت…' } }, retryPrepare: { disabled: true },
 		state: { step: '2', category: '1', plan: null }, quantity: 1,
 		selectionPending: false, selectionRecovery: false, selectionSerial: 0, preparing: false,
 		queuedSelection: null, requestedIdentity: '', requestedPurchaseAction: '', confirmedIdentity: '', historyRecovering: false,
@@ -620,6 +667,25 @@ async function testAsyncSelection() {
 	assert.equal(signed.context.preparationPanel.dataset.artnovoPreparing, '0');
 	assert.match(signed.context.preparationStatus.textContent, /مبلغ نهایی تأیید نشد/);
 	assert.equal(signed.context.retryPrepare.hidden, false);
+	assert.equal(signed.context.retryPrepare.disabled, false, 'پس از خطای موقت کنترل ادامه برای انتخاب فعلی فعال است');
+	signed.context.prepareCheckout('25', 1);
+	assert.equal(signed.requests.length, 1);
+	assert.equal(new URL(signed.navigation[0]).searchParams.get('artnovo_checkout'), '1');
+	const disconnected = queueFixture({ signedIn: true });
+	disconnected.choose('26');
+	assert.equal(disconnected.context.retryPrepare.disabled, true);
+	disconnected.requests[0].reject(new TypeError('network failure'));
+	await flush();
+	assert.equal(disconnected.context.retryPrepare.disabled, false);
+	disconnected.context.prepareCheckout('26', 1);
+	disconnected.context.prepareCheckout('26', 1);
+	assert.equal(disconnected.requests.length, 1);
+	assert.equal(disconnected.navigation.length, 1);
+	assert.equal(new URL(disconnected.navigation[0]).searchParams.get('artnovo_plan'), '26');
+	assert.equal(new URL(disconnected.navigation[0]).searchParams.get('artnovo_recover'), '1');
+	disconnected.context.state.plan = '999';
+	disconnected.context.setSelectionState(false);
+	assert.equal(disconnected.context.retryPrepare.disabled, true, 'پلن نامعتبر دکمهٔ ادامه ندارد');
 	const swapping = queueFixture({ signedIn: true });
 	let assetsDone;
 	let assetLoads = 0;
@@ -646,6 +712,19 @@ async function testAsyncSelection() {
 	assert.equal(refreshes, 1);
 	assert.equal(swapping.nativeHost.inert, false);
 	const initialize = new vm.Script(functionBlock("\tif (state.step === '3' &&", '\n\tbindNativeEvents();'));
+	const bookmark = queueFixture({ signedIn: true });
+	bookmark.context.location.href = 'https://example.test/?artnovo_plan=25&artnovo_choose=1#artnovo-order';
+	bookmark.context.history = { replaceState: (state, title, url) => { bookmark.context.location.href = url.href; } };
+	bookmark.context.state = { step: '3', category: '1', plan: '25' };
+	bookmark.context.order.dataset.artnovoAutoPrepare = '0';
+	bookmark.context.retryPrepare.value = purchaseAction;
+	initialize.runInContext(bookmark.context);
+	assert.equal(bookmark.requests.length, 0, 'بازکردن لینک انتخاب، خودکار خرید جدیدی را شروع نمی‌کند');
+	bookmark.context.prepareCheckout('25', 1);
+	assert.equal(bookmark.requests[0].options.body.get('artnovo_purchase_action'), purchaseAction);
+	assert.equal(new URL(bookmark.context.location.href).searchParams.has('artnovo_choose'), false);
+	bookmark.succeed(0);
+	await flush();
 	for (const signedIn of [false, true]) {
 		const fallback = queueFixture({ signedIn });
 		const posted = [];

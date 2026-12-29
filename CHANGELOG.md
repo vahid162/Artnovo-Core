@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 1.12.19
+
+پس از تأیید پرداخت ترکیبی، انتخاب صریح پلن تازه سبد قبلی را بدون هشدار جایگزین می‌کند. در پرداخت نامطمئن سبد قبلی محافظت می‌شود. بازیابی شارژ، پیگیری پرداخت و نمایش رسید و اشتراک در حساب کاربری بهبود یافته است.
+
+- Allow a new explicit plan selection after a verified split payment when
+  the customer skipped the receipt page. Keep the existing cart if payment
+  evidence is incomplete or cannot be read.
+
+- Treat explicit plan selection as a fresh purchase and keep navigation,
+  login, retries and history tied to the requested purchase. Recover the
+  current selection after a temporary failure and remove coupons once.
+- Recover a replayed top-up without starting payment. Use the gateway’s
+  optional resume and attempt-bound retry capabilities. Confirm native
+  ledger evidence and refresh the whole wallet on a confirmed credit.
+- Share purchase status across customer views, respect receipt permission,
+  track action and link changes, and recover expired sessions. Limit QR
+  loading, clear the mobile account bar and reuse per-pass plan limits.
+
 ## 1.12.18 — 2026-11-29
 
 - Save the signed-in buyer’s available email and Pinova mobile on a new plan

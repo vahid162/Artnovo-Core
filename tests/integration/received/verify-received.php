@@ -23,6 +23,7 @@ $set_route = static function ( WC_Order $order, ?string $key = null ): void {
 
 $cases = [
 	'pending' => [ 'on-hold', null, false, 1, [] ],
+	'transfer-blocked' => [ 'on-hold', 'awaiting_payment', false, 1, [] ],
 	'receipt' => [ 'on-hold', null, true, 1, [] ],
 	'issuing' => [ 'processing', 'pending', false, 1, [] ],
 	'awaiting-authorization' => [ 'processing', 'awaiting_payment', false, 1, [] ],
@@ -48,7 +49,7 @@ foreach ( $cases as $name => $config ) {
 	$check( $name . ' is private to the owner with matching key', $current instanceof WC_Order && $current->get_id() === $order->get_id() );
 	$delivery = \Artnovo\AccountUI\received_services( $current );
 	$state = \Artnovo\AccountUI\received_state( $current, $delivery );
-	$expected = match ( $name ) { 'multi-ready', 'ready-with-receipt' => 'ready', 'multi-partial', 'multi-mixed' => 'partial', 'receipt-with-stale-service' => 'receipt', 'missing-service', 'failed-service' => 'review', 'awaiting-authorization' => 'pending', default => $name };
+	$expected = match ( $name ) { 'multi-ready', 'ready-with-receipt' => 'ready', 'multi-partial', 'multi-mixed' => 'partial', 'receipt-with-stale-service' => 'receipt', 'missing-service', 'failed-service', 'transfer-blocked' => 'review', 'awaiting-authorization' => 'pending', default => $name };
 	$check( $name . ' displays ' . $expected, $state['state'] === $expected );
 	$expected_links = match ( $name ) { 'ready', 'multi-partial', 'ready-with-receipt' => 1, 'multi-ready', 'multi-mixed' => 2, default => 0 };
 	$check( $name . ' has only authorized private service links', count( $delivery['links'] ) === $expected_links );
@@ -99,8 +100,36 @@ $check( 'Woo paid status and an awaiting operation alone do not establish bank c
 	'unavailable' === \Artnovo\AccountUI\received_state( $bank_waiting, [ 'links' => [] ], [] )['state'] );
 $check( 'a link already authorized by Bridge is still presented without the optional customer status',
 	'ready' === \Artnovo\AccountUI\received_state( $bank_completion, [ 'links' => [ 'https://fixture.invalid/link' ] ], [] )['state'] );
+foreach ( [
+	[ $tracking_bank, [ 'phase' => 'review' ], 'پیگیری با پشتیبانی' ],
+	[ $tracking_bank, [ 'phase' => 'failed_final', 'can_retry' => true ], 'پرداخت مجدد همین سفارش' ],
+	[ $tracking_bank, [ 'phase' => 'failed_final', 'can_retry' => false ], 'پیگیری با پشتیبانی' ],
+	[ $tracking_bank, [ 'phase' => 'open' ], 'بررسی وضعیت پرداخت' ],
+	[ $bank_waiting, [ 'phase' => 'paid' ], 'پیگیری آماده‌سازی' ],
+] as [ $bank_order, $projection, $action ] ) {
+	$card = \Artnovo\AccountUI\subscription_payment_presentation( $bank_order,
+		$GLOBALS['artnovo_received_ledger'][ $bank_order->get_id() ]['operation'], $projection );
+	$tracking = \Artnovo\AccountUI\received_state( $bank_order, [ 'links' => [] ], $projection );
+	$check( $projection['phase'] . ' card agrees with tracking and offers the correct action',
+		$card['label'] === $tracking['title'] && $action === $card['action_label'] );
+}
+$projection = static fn( string $link, ?string $resume = null ) => \Artnovo\AccountUI\received_status_projection(
+	$bank_completion, 'partial', [ 'links' => [ $link ] ], $resume );
+$original = $projection( 'https://fixture.invalid/private-1' );
+$rotated = $projection( 'https://fixture.invalid/private-2' );
+$resume = \Artnovo\AccountUI\received_status_projection( $tracking_bank, 'pending', [ 'links' => [] ], 'https://fixture.invalid/checkout' );
+$check( 'the private status response detects rotated links without returning private URLs',
+	1 === $original['ready_count'] && 1 === $rotated['ready_count'] && $original['revision'] !== $rotated['revision']
+	&& $original === $projection( 'https://fixture.invalid/private-1' ) && ! $original['can_resume'] && $resume['can_resume']
+	&& ! str_contains( wp_json_encode( [ $original, $rotated, $resume ] ), 'fixture.invalid' ) );
 $native_actions = [ 'pay' => [], 'cancel' => [], 'view' => [] ];
 $actions_for = static fn( WC_Order $order ): array => apply_filters( 'woocommerce_my_account_my_orders_actions', $native_actions, $order );
+$check( 'confirmed payment cannot expose a new pay or cancel action while awaiting fulfillment',
+	[ 'view' => [] ] === \Artnovo\AccountUI\received_account_actions( $bank_waiting, [ 'phase' => 'paid' ], 'paid_waiting_fulfillment',
+		static fn(): array => $actions_for( $bank_waiting ) ) );
+$check( 'a denied bank transfer hides pay and leaves native non-payment actions intact',
+	[ 'cancel' => [], 'view' => [] ] === \Artnovo\AccountUI\received_account_actions( $orders['transfer-blocked'], null, 'review',
+		static fn(): array => $actions_for( $orders['transfer-blocked'] ) ) );
 $check( 'unavailable bank status retains only nonfinancial native actions for that order',
 	[ [ 'view' => [] ], $native_actions ] === \Artnovo\AccountUI\received_account_actions( $tracking_bank, [], 'unavailable',
 		static fn(): array => [ $actions_for( $tracking_bank ), $actions_for( $orders['pending'] ) ] ) );
@@ -276,6 +305,13 @@ foreach ( array_keys( $cases ) as $name ) {
 	$status_position = strpos( $markup, 'id="artnovo-received-status"' );
 	$receipt_review = in_array( $name, [ 'receipt', 'receipt-with-stale-service' ], true );
 	$check( $name . ' uses Quick Transfer only before a bank receipt is recorded', ( 'pending' === $name ) === str_contains( $markup, 'data-artnovo-quick-transfer' ) );
+	if ( 'transfer-blocked' === $name ) {
+		$card = \Artnovo\AccountUI\subscription_payment_presentation( $order );
+		$check( 'denied upload gives support without a deposit prompt, bank destination or receipt form',
+			'review' === $card['state'] && str_contains( $markup, $card['label'] ) && str_contains( $markup, 'پشتیبانی این خرید' )
+			&& ! str_contains( $markup, 'واریز کنید' ) && ! str_contains( $markup, 'حساب آزمایشی رابط' )
+			&& ! str_contains( $markup, 'data-artnovo-receipt-form' ) );
+	}
 	if ( 'pending' !== $name && ! $receipt_review ) {
 		$check( $name . ' puts its compact plan summary before the persistent state', false !== $summary_position
 			&& false !== $status_position && $summary_position < $status_position && str_contains( $markup, 'artnovo-received-total' ) );
@@ -371,8 +407,27 @@ foreach ( array_keys( $cases ) as $name ) {
 		$check( 'display conversion does not offer a different value for copying', str_contains( $converted, '۱ ریال' )
 			&& ! str_contains( $converted, 'data-artnovo-copy=' ) );
 		$no_bank = static fn() => [];
-		$check( 'pending transfer shows the wait notice, current Woo holder and receipt upload heading',
-			str_contains( $markup, '<p class="artnovo-transfer-wait">حداکثر انتظار ۱۰ دقیقه</p>' )
+		$receipt_arrived = static function ( array $accounts ) use ( $order, $orders ): array {
+			$id = $order->get_id();
+			$stored = $GLOBALS['artnovo_received_receipts'][ $orders['receipt']->get_id() ];
+			$GLOBALS['artnovo_received_receipts'][ $id ] = [ 'order_id' => $id ] + $stored;
+			return $accounts;
+		};
+		add_filter( 'woocommerce_bacs_accounts', $receipt_arrived, PHP_INT_MAX );
+		try {
+			ob_start();
+			\Artnovo\AccountUI\render_received_page();
+			$changed_transfer = ob_get_clean();
+		} finally {
+			remove_filter( 'woocommerce_bacs_accounts', $receipt_arrived, PHP_INT_MAX );
+			unset( $GLOBALS['artnovo_received_receipts'][ $order->get_id() ] );
+		}
+		$check( 'a receipt arriving in another tab suppresses the transfer prompt and destination',
+			str_contains( $changed_transfer, 'وضعیت ارسال رسید تغییر کرده است' ) && ! str_contains( $changed_transfer, 'واریز کنید' )
+			&& ! str_contains( $changed_transfer, 'حساب آزمایشی رابط' ) && ! str_contains( $changed_transfer, 'data-artnovo-receipt-form' ) );
+		$check( 'pending transfer explains tracking without a hard deadline and shows current Woo holder and receipt upload heading',
+			str_contains( $markup, '<p class="artnovo-transfer-wait">پس از ارسال رسید، نتیجهٔ بررسی را در همین صفحه پیگیری کنید.</p>' )
+			&& ! str_contains( $markup, 'حداکثر انتظار ۱۰ دقیقه' )
 			&& str_contains( $markup, 'شماره کارت به نام: حساب آزمایشی رابط</h3>' )
 			&& str_contains( $markup, 'id="artnovo-received-receipt-heading">تصویر رسید پرداختی خود را ارسال کنید</h2>' ) );
 		$several_accounts = static fn( array $accounts ): array => array_merge( $accounts, [
@@ -403,7 +458,7 @@ foreach ( array_keys( $cases ) as $name ) {
 		$check( 'missing bank details give support and keep receipt access without prompting a transfer',
 			str_contains( $without_destination, 'اطلاعات واریز در دسترس نیست' )
 			&& ! str_contains( $without_destination, 'واریز کنید، رسید را بفرستید' )
-			&& ! str_contains( $without_destination, 'حداکثر انتظار ۱۰ دقیقه' )
+			&& ! str_contains( $without_destination, 'artnovo-transfer-wait' )
 			&& ! str_contains( $without_destination, 'artnovo-transfer-amount-value' )
 			&& str_contains( $without_destination, 'data-artnovo-receipt-preview' ) );
 	}

@@ -10,9 +10,9 @@ require_once dirname( __DIR__ ) . '/auth/compact-purchase.php';
 
 const PAGE_ID = 68;
 const DURATIONS = [
-	1 => [ 'vpn-one-month', 'یک‌ماهه', 'artnovo-wizard-one-month', '5e3a70a2' ],
-	2 => [ 'vpn-two-month', 'دوماهه', 'artnovo-wizard-two-month', '6d8cdb7a' ],
-	3 => [ 'vpn-three-month', 'سه‌ماهه', 'artnovo-wizard-three-month', '17e8d163' ],
+	1 => [ 'یک‌ماهه', 'artnovo-wizard-one-month', '5e3a70a2' ],
+	2 => [ 'دوماهه', 'artnovo-wizard-two-month', '6d8cdb7a' ],
+	3 => [ 'سه‌ماهه', 'artnovo-wizard-three-month', '17e8d163' ],
 ];
 const PANELS = [
 	'599de042' => [ 1, 'artnovo-categories' ],
@@ -35,11 +35,12 @@ function catalog(): array {
 	if ( isset( $products ) ) {
 		return $products;
 	}
-	$products = [ 1 => [], 2 => [], 3 => [] ];
+	$products = array_fill_keys( array_keys( DURATIONS ), [] );
 	if ( ! function_exists( 'wc_get_products' ) ) {
 		return $products;
 	}
-	foreach ( DURATIONS as $month => [ $slug ] ) {
+	// Keep the Elementor placeholders, but only list categories supported by checkout.
+	foreach ( PlanCheckout\PLAN_CATEGORIES as $month => $slug ) {
 		if ( ! get_term_by( 'slug', $slug, 'product_cat' ) ) {
 			continue;
 		}
@@ -47,12 +48,13 @@ function catalog(): array {
 			'category' => [ $slug ], 'status' => 'publish', 'stock_status' => 'instock',
 			'visibility' => 'catalog', 'limit' => -1, 'return' => 'ids',
 		] );
-		$products[ $month ] = array_values( array_filter( array_map( 'absint', $ids ), static fn( int $id ): bool => '' === get_post_field( 'post_password', $id ) ) );
+		$products[ $month ] = array_values( array_filter( array_map( 'absint', $ids ), static fn( int $id ): bool =>
+			'' === get_post_field( 'post_password', $id ) && has_term( $slug, 'product_cat', $id ) ) );
 	}
 	return $products;
 }
 
-foreach ( DURATIONS as $month => [ , , $query_id ] ) {
+foreach ( DURATIONS as $month => [ , $query_id ] ) {
 	add_action( 'elementor/query/' . $query_id, static function ( \WP_Query $query ) use ( $month ): void {
 		$query->set( 'post__in', catalog()[ $month ] ?: [ 0 ] );
 		$query->set( 'posts_per_page', -1 );
@@ -61,7 +63,7 @@ foreach ( DURATIONS as $month => [ , , $query_id ] ) {
 }
 
 add_filter( 'elementor/element/is_dynamic_content', static function ( bool $dynamic, array $data, $element ): bool {
-	return $dynamic || ( is_page() && in_array( $element->get_id(), array_column( DURATIONS, 3 ), true ) );
+	return $dynamic || ( is_page() && in_array( $element->get_id(), array_column( DURATIONS, 2 ), true ) );
 }, 10, 3 );
 
 function state(): array {
@@ -106,7 +108,7 @@ function duration_cards(): string {
 	ob_start();
 	?>
 	<form method="get" action="<?php echo esc_url( get_permalink( PAGE_ID ) . '#artnovo-plans' ); ?>" class="artnovo-duration-grid" aria-label="انتخاب مدت اشتراک">
-		<?php foreach ( DURATIONS as $month => [ , $name ] ) : ?>
+		<?php foreach ( DURATIONS as $month => [ $name ] ) : ?>
 			<?php $count = count( $available[ $month ] ); ?>
 			<button class="artnovo-duration-card" type="submit" name="artnovo_category" value="<?php echo esc_attr( (string) $month ); ?>" data-artnovo-category="<?php echo esc_attr( (string) $month ); ?>" <?php disabled( 0 === $count ); ?>><span class="artnovo-duration-name"><?php echo esc_html( $name ); ?></span><span class="artnovo-duration-count"><?php echo esc_html( $count ? persian_number( $count ) . ' پلن موجود' : 'ناموجود' ); ?></span></button>
 		<?php endforeach; ?>
@@ -201,6 +203,7 @@ function render_order( ?\WC_Product $plan ): string {
 	}
 	$plan_id = $plan ? $plan->get_id() : 0;
 	$login = is_user_logged_in();
+	$confirm_choice = $login && $plan && '1' === ( $_GET['artnovo_choose'] ?? null );
 	$draft_plan = $draft['product'] ?? 0;
 	$draft_quantity = $draft['quantity'] ?? 1;
 	if ( $checkout && $login && ( ! $draft_plan || ( $plan_id && $draft_plan !== $plan_id ) ) ) {
@@ -213,9 +216,11 @@ function render_order( ?\WC_Product $plan ): string {
 		}
 	}
 	$draft_quantity = max( 1, min( $draft_quantity, $limits[ $draft_plan ] ?? 1 ) );
-	$quantity = $plan_id === $draft_plan ? $draft_quantity : 1;
+	$quantity = ! $confirm_choice && $plan_id === $draft_plan ? $draft_quantity : 1;
 	$can_checkout = in_array( (string) $plan_id, $ready, true );
-	$auto_prepare = $login && $can_checkout && ! $review && '1' !== ( $_GET['artnovo_prepare_failed'] ?? null );
+	$auto_prepare = $login && $can_checkout && ! $review && ! $confirm_choice
+		&& '1' !== ( $_GET['artnovo_prepare_failed'] ?? null ) && '1' !== ( $_GET['artnovo_recover'] ?? null );
+	$prepare_message = $confirm_choice ? 'برای شروع خرید تازه، انتخاب این پلن را تأیید کنید.' : 'فرم پرداخت آماده نشد. برای ادامهٔ همین خرید دوباره تلاش کنید.';
 	$previous = $review && $login ? PlanCheckout\wizard_previous_online_purchase( $draft ) : 0;
 	$no_script_reentry = $review && ( '1' !== ( $_GET['artnovo_checkout'] ?? null ) || ( is_int( $previous ) && $previous > 0 ) );
 	$unit_price = $plan ? ( $prices[ $plan->get_id() ] ?? 0 ) / ( 10 ** $decimals ) : 0;
@@ -231,7 +236,7 @@ function render_order( ?\WC_Product $plan ): string {
 		data-artnovo-checkout-plans="<?php echo esc_attr( wp_json_encode( $ready ) ); ?>"
 		data-artnovo-checkout-review="<?php echo $review ? '1' : '0'; ?>"
 		data-artnovo-auto-prepare="<?php echo $auto_prepare ? '1' : '0'; ?>"
-		data-artnovo-draft-plan="<?php echo esc_attr( $draft_plan ? (string) $draft_plan : '' ); ?>"
+		data-artnovo-draft-plan="<?php echo esc_attr( $draft_plan && ! $confirm_choice ? (string) $draft_plan : '' ); ?>"
 		data-artnovo-draft-quantity="<?php echo esc_attr( (string) $draft_quantity ); ?>"
 		data-artnovo-price-decimals="<?php echo esc_attr( (string) $decimals ); ?>"
 		data-artnovo-price-thousand-separator="<?php echo esc_attr( $woocommerce ? wc_get_price_thousand_separator() : ',' ); ?>"
@@ -288,11 +293,13 @@ function render_order( ?\WC_Product $plan ): string {
 			<div class="artnovo-order-panel" data-artnovo-preparation <?php echo $login && ! $review ? '' : 'hidden'; ?>>
 				<h3>آماده‌سازی پرداخت</h3>
 				<p role="status" data-artnovo-prepare-status data-artnovo-notice-permanent
-					data-artnovo-prepare-message="در حال دریافت روش‌های پرداخت…"><?php echo $auto_prepare ? '' : ( $can_checkout ? 'فرم پرداخت آماده نشد. برای ادامهٔ همین خرید دوباره تلاش کنید.' : 'روش پرداخت مجاز برای این پلن در دسترس نیست. کمی بعد دوباره بررسی کنید.' ); ?></p>
-				<button type="button" data-artnovo-retry-prepare class="artnovo-order-submit" <?php disabled( ! $can_checkout ); ?> <?php echo $auto_prepare ? 'hidden' : ''; ?>>ادامهٔ همین خرید</button>
+					data-artnovo-prepare-message="در حال دریافت روش‌های پرداخت…"><?php echo $auto_prepare ? '' : ( $can_checkout ? esc_html( $prepare_message ) : 'روش پرداخت مجاز برای این پلن در دسترس نیست. کمی بعد دوباره بررسی کنید.' ); ?></p>
+				<button type="button" data-artnovo-retry-prepare class="artnovo-order-submit" <?php disabled( ! $can_checkout ); ?> <?php echo $auto_prepare ? 'hidden' : ''; ?>
+					value="<?php echo $confirm_choice ? esc_attr( bin2hex( random_bytes( 16 ) ) ) : ''; ?>"><?php echo $confirm_choice ? 'تأیید انتخاب پلن' : 'ادامهٔ همین خرید'; ?></button>
 			</div>
 			<?php if ( $checkout && $login && $plan && ( ! $review || $no_script_reentry ) ) : ?>
 				<noscript>
+					<style>.artnovo-order [data-artnovo-retry-prepare]{display:none}</style>
 					<?php if ( $no_script_reentry ) : ?><style>.artnovo-order [data-artnovo-native-checkout]{display:none}</style><?php endif; ?>
 					<form method="post" action="<?php echo esc_url( get_permalink( PAGE_ID ) ); ?>">
 						<?php wp_nonce_field( 'artnovo_wizard_checkout', 'artnovo_wizard_nonce', false ); ?>

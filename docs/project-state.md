@@ -1,5 +1,38 @@
 # Current project state
 
+## Coordinated delivery of 1.12.19
+
+The owner commissioned release and installation on artnovo.ir with verified
+backups and follow-up checks. AGENTS.md was read explicitly. Core owns the
+customer's selection and its session revision. WooCommerce settings alone
+cannot reconcile a new selection with the exact paid wallet cart. The
+[checkout checks](evidence/2026-12-26-paid-cart.md) used the independent
+Bridge and Pay Bridge implementations. The release change updates the Core
+version and its bootstrap assertion. Confirm the published and installed
+package separately.
+
+## Paid cart replacement
+
+The local branch `fix/verified-cart-resumption` follows `42bc5e2` and
+resolves the cross-plugin cart finding. See [the isolated evidence](evidence/2026-12-26-paid-cart.md).
+AGENTS.md was read explicitly. The checkout needs the owner's explicit
+choice and a verified prior settlement. No deployment or release was run.
+
+## In development · Purchase recovery and status consistency
+
+The wizard, account and return views own fresh selection intent, private login
+destinations, receipt instructions and wallet/tracking messages. Native settings
+do not bind a wizard click or a replayed top-up form to a particular attempt,
+or synchronize these views. Keep WooCommerce submission and order ownership,
+TeraWallet funding and transaction records, payment gateway evidence and
+WP VPN Bridge receipt permission, wallet fences and delivery authoritative.
+Development is on the local `fix/checkout-wallet-recovery` branch, based on
+`1d86043`. See [the isolated checks and acceptance limits](evidence/2026-12-12-purchase-recovery.md).
+The build still carries the source version. No PR, release or deployment.
+The next cross-component check is to repeat mixed payment and recovery
+with the independent Bridge candidate, including its debit and reversal
+failure tests, before a production rollout.
+
 ## Plan order contact details / Core 1.12.18
 
 The plan wizard stores the purchasing account’s available validated

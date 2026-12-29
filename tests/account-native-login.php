@@ -103,7 +103,8 @@ function add_query_arg( string|array $key, mixed $value, ?string $url = null ): 
 	$base = is_array( $key ) ? $value : $url;
 	$parts = parse_url( $base ); parse_str( $parts['query'] ?? '', $query );
 	$query = array_merge( $query, is_array( $key ) ? $key : [ $key => $value ] );
-	return explode( '?', $base )[0] . '?' . http_build_query( $query );
+	// Like WordPress add_query_arg(), do not encode new values a second time.
+	return explode( '?', $base )[0] . '?' . urldecode( http_build_query( $query ) );
 }
 function WC(): object {
 	static $woo;
@@ -129,7 +130,7 @@ check( 'login body gets scoped account styles', in_array( 'artnovo-account-page'
 check( 'login route uses the account template', str_ends_with( apply_filters( 'template_include', '/theme/page.php' ), '/account/account-page.php' ) );
 check( 'login page is excluded from indexing', [ 'noindex' => true, 'nofollow' => true ] === apply_filters( 'wp_robots', [] ) );
 try { do_action( 'template_redirect' ); check( 'missing return is canonicalized', false ); }
-catch ( LoginRedirect $redirect ) { check( 'missing return is canonicalized', $redirect->getMessage() === add_query_arg( 'back_url', Artnovo\AccountUI\account_url(), home_url( '/login/' ) ) ); }
+catch ( LoginRedirect $redirect ) { check( 'missing return is canonicalized', $redirect->getMessage() === add_query_arg( 'back_url', rawurlencode( Artnovo\AccountUI\account_url() ), home_url( '/login/' ) ) ); }
 check( 'public login responds successfully and bypasses the full native HTML handler', false === $wp_query->is_404 && 200 === $status && count( $removed ) >= 1 );
 
 foreach ( [
@@ -138,6 +139,10 @@ foreach ( [
 	[ 'https://example.test/my-account/woo-wallet/', 'https://example.test/my-account/woo-wallet/' ],
 	[ 'https://example.test/checkout/order-pay/31/?pay_for_order=1&key=wc_order_fixture&delete=1', 'https://example.test/checkout/order-pay/31/?pay_for_order=true&key=wc_order_fixture' ],
 	[ 'https://example.test/checkout/order-received/31/?key=wc_order_fixture', 'https://example.test/checkout/order-received/31/?key=wc_order_fixture' ],
+	[ 'https://example.test/checkout/order-received/31/?key=wc_order_fixture&artnovo_status=1&delete=1', 'https://example.test/checkout/order-received/31/?key=wc_order_fixture&artnovo_status=1' ],
+	[ 'https://example.test/my-account/woo-wallet/?artnovo_topup=31&key=fixture&action=add', 'https://example.test/my-account/woo-wallet/?artnovo_topup=31&key=fixture' ],
+	[ 'https://example.test/my-account/woo-wallet/?artnovo_topup=31&key[]=invalid', Artnovo\AccountUI\account_url() ],
+	[ 'https://example.test/my-account/woo-wallet/add/?artnovo_topup=31&key=fixture', Artnovo\AccountUI\account_url() ],
 	[ 'https://example.test/checkout/order-pay/0/?key=wc_order_fixture', Artnovo\AccountUI\account_url() ],
 	[ 'https://example.test/checkout/order-pay/31/?key[]=invalid', Artnovo\AccountUI\account_url() ],
 	[ 'https://example.test/checkout/order-pay/31/?key=invalid%2Fkey', Artnovo\AccountUI\account_url() ],
@@ -147,6 +152,8 @@ foreach ( [
 	[ 'https://example.test:444/my-account/', Artnovo\AccountUI\account_url() ],
 	[ 'https://user:pass@example.test/my-account/', Artnovo\AccountUI\account_url() ],
 ] as [ $requested, $expected ] ) {
+	parse_str( wp_parse_url( Artnovo\AccountUI\account_native_login_url( $requested ), PHP_URL_QUERY ), $nested );
+	check( 'nested destination survives the login query without leaking parameters', [ 'artnovo_redirect' => $expected ] === $nested );
 	$_GET = [ 'back_url' => $requested ];
 	$state = Artnovo\AccountUI\account_auth_state();
 	check( 'customer return is canonical: ' . $requested, $expected === Artnovo\AccountUI\account_login_destination( $state ) );
@@ -210,7 +217,7 @@ check( 'guest recovery endpoint uses the custom account template and Pinova', Ar
 $invalid_recovery_back = 'https://external.test/untrusted';
 $_GET = [ 'back_url' => $invalid_recovery_back ];
 try { foreach ( $hooks['template_redirect'][3] ?? [] as $callback ) { $callback(); } check( 'recovery safely keeps its own endpoint on invalid back_url', false ); }
-catch ( LoginRedirect $redirect ) { check( 'recovery safely keeps its own endpoint on invalid back_url', add_query_arg( 'back_url', Artnovo\AccountUI\account_url(), wc_get_account_endpoint_url( 'lost-password' ) ) === $redirect->getMessage() ); }
+catch ( LoginRedirect $redirect ) { check( 'recovery safely keeps its own endpoint on invalid back_url', add_query_arg( 'back_url', rawurlencode( Artnovo\AccountUI\account_url() ), wc_get_account_endpoint_url( 'lost-password' ) ) === $redirect->getMessage() ); }
 $_GET = [ 'back_url' => Artnovo\AccountUI\account_url() ];
 $removed = [];
 foreach ( $hooks['template_redirect'][3] ?? [] as $callback ) { $callback(); }

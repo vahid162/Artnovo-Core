@@ -42,7 +42,7 @@ function trailingslashit( string $value ): string { return rtrim( $value, '/' ) 
 function add_query_arg( $key, $value, $url = null ): string {
 	$args = is_array( $key ) ? $key : [ $key => $value ];
 	$base = is_array( $key ) ? $value : $url;
-	return $base . '?' . http_build_query( $args );
+	return $base . '?' . urldecode( http_build_query( $args ) );
 }
 function wp_parse_url( string $url, int $component = -1 ): mixed { return parse_url( $url, $component ); }
 function esc_url_raw( string $url ): string { return $url; }
@@ -259,7 +259,7 @@ try {
 	foreach ( $hooks['template_redirect'][4] ?? [] as [ $callback ] ) { $callback(); }
 	check( 'guest order sign-in retains its safe native order return', false );
 } catch ( RedirectAttempt $redirect ) {
-	check( 'guest order sign-in retains its safe native order return', add_query_arg( 'artnovo_redirect', 'https://example.test/my-account/view-order/123/', wc_get_page_permalink( 'myaccount' ) ) === $redirect->getMessage() );
+	check( 'guest order sign-in retains its safe native order return', add_query_arg( 'artnovo_redirect', rawurlencode( 'https://example.test/my-account/view-order/123/' ), wc_get_page_permalink( 'myaccount' ) ) === $redirect->getMessage() );
 }
 $account_page = false;
 $wp->request = 'login';

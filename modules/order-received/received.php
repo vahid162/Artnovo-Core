@@ -113,11 +113,11 @@ function received_bank_cancelled( array $payment ): bool {
 
 function received_bank_retry( \WC_Order $order, array $payment ): bool {
 	return 'failed_final' === ( $payment['phase'] ?? '' ) && true === ( $payment['can_retry'] ?? false )
-		&& $order->needs_payment() && null === received_wallet_retry_blocker( $order, $payment );
+		&& ! $order->is_paid() && $order->needs_payment() && null === received_wallet_retry_blocker( $order, $payment );
 }
 
 function received_bank_resume_url( \WC_Order $order, ?array $payment ): ?string {
-	return 'open' === ( $payment['phase'] ?? '' ) && is_callable( [ \ArtNovo\PayBridge\Payments::class, 'checkout_resume_url' ] )
+	return ! $order->is_paid() && 'open' === ( $payment['phase'] ?? '' ) && is_callable( [ \ArtNovo\PayBridge\Payments::class, 'checkout_resume_url' ] )
 		? \ArtNovo\PayBridge\Payments::checkout_resume_url( $order ) : null;
 }
 
@@ -172,6 +172,17 @@ function received_wallet_topup_action(): ?array {
 		: null;
 }
 
+/** Compare effective links without returning a payment URL or subscription secret to the poller. */
+function received_status_projection( \WC_Order $order, string $state, array $delivery, ?string $resume ): array {
+	$links = in_array( $state, [ 'partial', 'ready' ], true ) ? $delivery['links'] : [];
+	return [
+		'state' => $state,
+		'ready_count' => count( $links ),
+		'can_resume' => null !== $resume,
+		'revision' => hash_hmac( 'sha256', serialize( [ $order->get_id(), $resume, $links ] ), wp_salt( 'nonce' ) ),
+	];
+}
+
 add_action( 'wc_ajax_artnovo_received_payment_status', static function (): void {
 	header( 'Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0' );
 	header( 'Referrer-Policy: no-referrer' );
@@ -189,11 +200,10 @@ add_action( 'wc_ajax_artnovo_received_payment_status', static function (): void 
 		wp_send_json_error( null, 403 );
 	}
 	$delivery = received_services( $order );
-	$state = received_state( $order, $delivery, received_bank_payment( $order ) );
-	wp_send_json_success( [
-		'state' => $state['state'],
-		'ready_count' => in_array( $state['state'], [ 'partial', 'ready' ], true ) ? count( $delivery['links'] ) : 0,
-	] );
+	$bank = received_bank_payment( $order );
+	$state = received_state( $order, $delivery, $bank )['state'];
+	$resume = 'pending' === $state ? received_bank_resume_url( $order, $bank ) : null;
+	wp_send_json_success( received_status_projection( $order, $state, $delivery, $resume ) );
 } );
 
 add_action( 'wp_enqueue_scripts', static function (): void {
@@ -324,7 +334,8 @@ function received_services( \WC_Order $order ): array {
 	return [ 'html' => localize_subscription_display( $html ), 'links' => $links ];
 }
 
-function received_state( \WC_Order $order, ?array $delivery = null, ?array $bank_payment = null ): array {
+/** A null result leaves presentation to the individual fulfillment stages. */
+function received_purchase_state( \WC_Order $order, ?array $delivery, ?array $bank_payment ): ?array {
 	if ( ! \Artnovo\Core\bridge_available() ) {
 		return [ 'state' => 'unavailable', 'title' => 'پیگیری سرویس موقتاً در دسترس نیست', 'message' => 'برای بررسی این خرید با شمارهٔ پیگیری به پشتیبانی پیام بدهید. تا فعال‌شدن سرویس، پرداخت تازه انجام ندهید.', 'step' => 1 ];
 	}
@@ -335,7 +346,6 @@ function received_state( \WC_Order $order, ?array $delivery = null, ?array $bank
 	if ( null !== $wallet_state ) {
 		return $wallet_state;
 	}
-	$bank_payment ??= received_bank_payment( $order );
 	if ( null === $bank_payment && $order->has_status( 'failed' ) ) {
 		return [ 'state' => 'failed', 'title' => 'پرداخت کامل نشده است', 'message' => 'وضعیت پرداخت این خرید را بررسی کنید. در صورت امکان می‌توانید پرداخت همین خرید را ادامه دهید.', 'step' => 2 ];
 	}
@@ -382,15 +392,36 @@ function received_state( \WC_Order $order, ?array $delivery = null, ?array $bank
 		if ( received_wallet_retry_blocker( $order, $bank_payment ) ) {
 			return [ 'state' => 'pending', 'title' => 'پرداخت این سفارش هنوز آغاز نشده است', 'message' => WALLET_RETRY_BLOCKED, 'step' => 2 ];
 		}
-		return [ 'state' => 'pending', 'title' => 'bacs' === $order->get_payment_method() ? 'واریز کنید و رسید را بفرستید' : 'تأیید پرداخت هنوز دریافت نشده است', 'message' => 'bacs' === $order->get_payment_method()
-			? 'سفارش ثبت شده است. پس از واریز مبلغ خرید، تصویر رسید را ارسال کنید.'
-			: 'پرداخت این سفارش هنوز تأیید نشده است. وضعیت را تازه کنید یا در صورت امکان، پرداخت همین سفارش را ادامه دهید.', 'step' => 2 ];
+		if ( 'bacs' === $order->get_payment_method() ) {
+			if ( ! received_receipt_can_upload( $order ) ) {
+				return [ 'state' => 'review', 'title' => 'ارسال رسید در دسترس نیست', 'message' => 'فعلاً مبلغی واریز نکنید. برای پیگیری، شمارهٔ این سفارش را به پشتیبانی بفرستید.', 'step' => 2 ];
+			}
+			return [ 'state' => 'pending', 'title' => 'واریز کنید و رسید را بفرستید', 'message' => 'سفارش ثبت شده است. پس از واریز مبلغ خرید، تصویر رسید را ارسال کنید.', 'step' => 2, 'transfer' => true ];
+		}
+		return [ 'state' => 'pending', 'title' => 'تأیید پرداخت هنوز دریافت نشده است', 'message' => 'پرداخت این سفارش هنوز تأیید نشده است. وضعیت را تازه کنید یا در صورت امکان، پرداخت همین سفارش را ادامه دهید.', 'step' => 2 ];
+	}
+	return null;
+}
+
+function received_waiting_fulfillment( ?array $bank_payment, ?array $operation ): ?array {
+	// The bank's paid projection has already verified settlement for the operation on this order.
+	if ( 'paid' === ( $bank_payment['phase'] ?? '' ) && 'awaiting_payment' === ( $operation['status'] ?? '' ) ) {
+		return [ 'state' => 'paid_waiting_fulfillment', 'title' => 'پرداخت تأیید شد؛ آماده‌سازی اکانت در انتظار شروع است', 'message' => 'نتیجهٔ آماده‌سازی همین خرید در این صفحه به‌روزرسانی می‌شود.', 'step' => 3 ];
+	}
+	return null;
+}
+
+function received_state( \WC_Order $order, ?array $delivery = null, ?array $bank_payment = null ): array {
+	$bank_payment ??= received_bank_payment( $order );
+	$state = received_purchase_state( $order, $delivery, $bank_payment );
+	if ( $state ) {
+		return $state;
 	}
 	$store = new Store();
 	$operation = $store->get_by_order( $order->get_id() );
-	// The bank's paid projection has already verified settlement for the operation on this order.
-	if ( 'paid' === $bank_phase && 'awaiting_payment' === ( $operation['status'] ?? '' ) ) {
-		return [ 'state' => 'paid_waiting_fulfillment', 'title' => 'پرداخت تأیید شد؛ آماده‌سازی اکانت در انتظار شروع است', 'message' => 'نتیجهٔ آماده‌سازی همین خرید در این صفحه به‌روزرسانی می‌شود.', 'step' => 3 ];
+	$waiting = received_waiting_fulfillment( $bank_payment, $operation );
+	if ( $waiting ) {
+		return $waiting;
 	}
 	$units = $store->get_units( $order->get_id() );
 	if ( ! $operation && ! $units ) {
@@ -423,11 +454,16 @@ function received_state( \WC_Order $order, ?array $delivery = null, ?array $bank
 
 function received_account_actions( \WC_Order $order, ?array $bank_payment, string $state, callable $render, bool $separate_pay = false ): mixed {
 	$wallet_settlement = in_array( $state, [ 'wallet_insufficient', 'wallet_pending', 'wallet_review' ], true );
-	if ( null === $bank_payment && ! $wallet_settlement ) {
+	$blocked_transfer = 'review' === $state && 'bacs' === $order->get_payment_method( 'edit' ) && \Artnovo\Core\is_service_order( $order );
+	if ( null === $bank_payment && ! $wallet_settlement && ! $blocked_transfer ) {
 		return $render();
 	}
-	$filter = static function ( mixed $actions, \WC_Order $action_order ) use ( $order, $bank_payment, $state, $separate_pay, $wallet_settlement ): mixed {
+	$filter = static function ( mixed $actions, \WC_Order $action_order ) use ( $order, $bank_payment, $state, $separate_pay, $wallet_settlement, $blocked_transfer ): mixed {
 		if ( is_array( $actions ) && $order->get_id() === $action_order->get_id() ) {
+			if ( $blocked_transfer ) {
+				unset( $actions['pay'] );
+				return $actions;
+			}
 			if ( $wallet_settlement ) {
 				unset( $actions['pay'], $actions['cancel'] );
 				return $actions;
@@ -437,11 +473,11 @@ function received_account_actions( \WC_Order $order, ?array $bank_payment, strin
 				|| received_wallet_retry_blocker( $order, $bank_payment ) ) {
 				unset( $actions['pay'] );
 			}
-			if ( isset( $actions['pay'] ) && 'failed' === $state && received_bank_cancelled( $bank_payment ) ) {
+			if ( isset( $actions['pay'] ) && 'failed' === $state && 'failed_final' === $phase ) {
 				$actions['pay']['name'] = 'پرداخت مجدد همین سفارش';
 				unset( $actions['pay']['aria-label'] );
 			}
-			if ( in_array( $phase, [ '', 'open', 'review' ], true ) || in_array( $state, [ 'unavailable', 'review' ], true ) ) {
+			if ( in_array( $phase, [ '', 'open', 'review', 'paid' ], true ) || in_array( $state, [ 'unavailable', 'review' ], true ) ) {
 				unset( $actions['pay'], $actions['cancel'] );
 			}
 		}
@@ -584,6 +620,25 @@ function render_received_quick_transfer( \WC_Order $order, string $support ): vo
 	} finally {
 		$bank_details = ob_get_clean();
 	}
+	// The owner may have sent a receipt or lost upload permission in another tab.
+	// Never render the deposit instructions unless the guarded upload form is present.
+	ob_start();
+	try {
+		render_received_receipt( $order, true );
+	} finally {
+		$receipt = ob_get_clean();
+	}
+	if ( '' === $receipt ) {
+		wc_print_notices();
+		?>
+		<div class="artnovo-transfer-intro" id="artnovo-received-status">
+			<h1>وضعیت ارسال رسید تغییر کرده است</h1>
+			<p>فعلاً مبلغی واریز نکنید. وضعیت همین خرید را به‌روزرسانی کنید.</p>
+			<a class="artnovo-account-button" data-artnovo-received-primary href="<?php echo esc_url( $support ); ?>">پشتیبانی این خرید</a>
+		</div>
+		<?php
+		return;
+	}
 	$bank_fields = new \WP_HTML_Tag_Processor( $bank_details );
 	$has_destination = false;
 	while ( $bank_fields->next_tag( 'LI' ) ) {
@@ -597,7 +652,7 @@ function render_received_quick_transfer( \WC_Order $order, string $support ): vo
 		<h1><?php echo $has_destination ? 'واریز کنید، رسید را بفرستید' : 'پیگیری پرداخت کارت‌به‌کارت'; ?></h1>
 		<p>پس از تأیید پرداخت، اکانت در حساب شما قرار می‌گیرد.</p>
 		<?php if ( $has_destination ) : ?>
-			<p class="artnovo-transfer-wait">حداکثر انتظار ۱۰ دقیقه</p>
+			<p class="artnovo-transfer-wait">پس از ارسال رسید، نتیجهٔ بررسی را در همین صفحه پیگیری کنید.</p>
 		<?php endif; ?>
 	</div>
 	<?php render_received_summary( $order, true ); ?>
@@ -613,7 +668,7 @@ function render_received_quick_transfer( \WC_Order $order, string $support ): vo
 				<a class="artnovo-account-button artnovo-account-button-secondary" href="<?php echo esc_url( $support ); ?>">پشتیبانی این خرید</a>
 			<?php endif; ?>
 		</section>
-		<?php render_received_receipt( $order, true ); ?>
+		<?php echo $receipt; ?>
 	</div>
 	<?php
 }
@@ -702,12 +757,13 @@ function render_received_page(): void {
 	$bank_payment = received_bank_payment( $order );
 	$state = received_state( $order, $delivery, $bank_payment );
 	$receipt_review = 'receipt' === $state['state'] && 'bacs' === $order->get_payment_method();
-	$can_upload = received_receipt_can_upload( $order );
-	$quick_transfer = 'pending' === $state['state'] && $can_upload && 'bacs' === $order->get_payment_method();
+	$quick_transfer = ! empty( $state['transfer'] );
 	$has_receipt = received_receipt_exists( $order );
 	$snapshot = $order->get_meta( '_wpvpn_snapshot', true );
 	$expected = is_array( $snapshot ) && class_exists( Orders::class ) ? Orders::snapshot_quantity( $snapshot ) : 1;
-	$ready_count = in_array( $state['state'], [ 'partial', 'ready' ], true ) ? count( $delivery['links'] ) : 0;
+	$bank_resume = 'pending' === $state['state'] ? received_bank_resume_url( $order, $bank_payment ) : null;
+	$projection = received_status_projection( $order, $state['state'], $delivery, $bank_resume );
+	$ready_count = $projection['ready_count'];
 	$has_services = $order->is_paid() && '' !== $delivery['html'] && ( null === $bank_payment || $ready_count > 0 )
 		&& ! in_array( $state['state'], [ 'wallet_insufficient', 'wallet_pending', 'wallet_review' ], true );
 	$multi = $expected > 1;
@@ -715,13 +771,11 @@ function render_received_page(): void {
 	$refresh = add_query_arg( 'artnovo_status', wp_generate_uuid4(), received_order_url( $order ) ) . '#artnovo-received-status';
 	$support = add_query_arg( 'order', $order->get_id(), account_url( 'support' ) );
 	$bank_phase = $bank_payment['phase'] ?? '';
-	$bank_resume = 'pending' === $state['state'] ? received_bank_resume_url( $order, $bank_payment ) : null;
 	if ( null !== $bank_resume ) {
 		$state['title'] = 'در انتظار انتقال به SanPay';
 		$state['message'] = 'اگر صفحهٔ پرداخت باز نشد، پرداخت همین سفارش را ادامه دهید.';
 	}
 	$bank_retry = received_bank_retry( $order, $bank_payment ?? [] );
-	$bank_cancelled = received_bank_cancelled( $bank_payment ?? [] );
 	$wallet_retry_blocker = received_wallet_retry_blocker( $order, $bank_payment );
 	$poll_payment = in_array( $state['state'], [ 'wallet_insufficient', 'wallet_pending' ], true ) || ( 'open' === $bank_phase && 'pending' === $state['state'] )
 		|| ( 'review' === $bank_phase && 'review' === $state['state'] )
@@ -734,7 +788,7 @@ function render_received_page(): void {
 		'wallet_insufficient' => $topup ? [ $topup['url'], $topup['name'] ] : [ $refresh, 'به‌روزرسانی وضعیت' ],
 		'ready' => [ '#artnovo-received-services', 'دریافت لینک اتصال' ],
 		'failed' => ( null === $bank_payment || $bank_retry ) && $order->needs_payment() && 'wpvpn_wallet' !== $order->get_payment_method()
-			? [ $order->get_checkout_payment_url(), $bank_cancelled ? 'پرداخت مجدد همین سفارش' : 'ادامهٔ پرداخت همین خرید' ] : [ $support, 'پیگیری پرداخت با پشتیبانی' ],
+			? [ $order->get_checkout_payment_url(), $bank_retry ? 'پرداخت مجدد همین سفارش' : 'ادامهٔ پرداخت همین خرید' ] : [ $support, 'پیگیری پرداخت با پشتیبانی' ],
 		default => [ $support, 'پشتیبانی این خرید' ],
 	};
 	?>
@@ -746,6 +800,8 @@ function render_received_page(): void {
 				data-artnovo-payment-status-key="<?php echo esc_attr( $order->get_order_key() ); ?>"
 				data-artnovo-payment-status-nonce="<?php echo esc_attr( wp_create_nonce( 'artnovo_received_payment_status_' . $order->get_id() ) ); ?>"
 				data-artnovo-payment-ready-count="<?php echo esc_attr( (string) $ready_count ); ?>"
+				data-artnovo-payment-can-resume="<?php echo $projection['can_resume'] ? '1' : '0'; ?>"
+				data-artnovo-payment-revision="<?php echo esc_attr( $projection['revision'] ); ?>"
 			<?php endif; ?>>
 		<header class="artnovo-received-header">
 			<p class="artnovo-account-muted"><?php if ( $quick_transfer || $receipt_review ) : ?>پرداخت کارت‌به‌کارت<?php else : ?>خرید <bdi><?php echo esc_html( \Artnovo\Core\display_digits( $order->get_order_number() ) ); ?></bdi><?php endif; ?></p>
@@ -767,6 +823,7 @@ function render_received_page(): void {
 					</div>
 						<?php if ( $poll_payment ) : ?>
 							<p data-artnovo-payment-poll-expired role="status" hidden>بررسی خودکار متوقف شد. برای دیدن نتیجهٔ تازه، وضعیت همین سفارش را دوباره بررسی کنید.</p>
+							<p data-artnovo-payment-poll-denied role="alert" hidden>دسترسی به این سفارش نیاز به تأیید دوباره دارد. <a href="<?php echo esc_url( $refresh ); ?>">ورود دوباره و پیگیری همین خرید</a></p>
 						<?php endif; ?>
 						<?php if ( 'paid_waiting_fulfillment' !== $state['state'] ) : ?>
 							<p class="artnovo-received-fact" data-artnovo-notice-permanent><?php echo esc_html( \Artnovo\Core\display_digits( in_array( $state['state'], [ 'issuing', 'partial', 'ready' ], true ) ? 'پرداخت تأیید شده است.' : ( 'receipt' === $state['state'] ? 'پرداخت در انتظار بررسی است.' : 'شمارهٔ پیگیری: ' . $order->get_order_number() ) ) ); ?></p>

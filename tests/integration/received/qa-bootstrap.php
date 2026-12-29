@@ -40,17 +40,18 @@ class Artnovo_Received_QA_Order_Store extends WC_Order_Data_Store_CPT {
 	public function read( &$order ) {
 		$case = $GLOBALS['artnovo_received_cases'][ $order->get_id() ] ?? null;
 		if ( ! $case ) { parent::read( $order ); return; }
+		$method = $case['snapshot']['payment_method'] ?? '';
 		$order->set_props( [
 			'customer_id' => $case['owner'], 'status' => $case['status'], 'order_key' => 'wc_order_received_fixture_' . $order->get_id(),
-			'payment_method' => $case['snapshot']['payment_method'],
-			'payment_method_title' => 'bacs' === $case['snapshot']['payment_method'] ? 'کارت‌به‌کارت' : 'پرداخت بانکی آزمایشی',
+			'payment_method' => $method,
+			'payment_method_title' => match ( $method ) { 'bacs' => 'کارت‌به‌کارت', '' => '', default => 'پرداخت بانکی آزمایشی' },
 			'currency' => get_woocommerce_currency(),
 			'total' => '100000', 'billing_email' => 'received-qa@example.invalid', 'date_created' => time() - 120,
 		] );
 		$item = new WC_Order_Item_Product();
 		$item->set_id( $order->get_id() + 100 );
 		$item->set_props( [ 'name' => 'اشتراک آزمایشی', 'product_id' => 25, 'quantity' => $case['quantity'], 'total' => '100000' ] );
-		if ( 'artnovo_gpante' === $case['snapshot']['payment_method'] ) {
+		if ( 'artnovo_gpante' === $method ) {
 			$item->update_meta_data( '_wpvpn_snapshot', $case['snapshot'] );
 		}
 		$order->add_item( $item );

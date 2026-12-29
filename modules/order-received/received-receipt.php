@@ -40,7 +40,7 @@ function render_received_receipt( \WC_Order $order, bool $quick_transfer = false
 	}
 	$exists = received_receipt_exists( $order );
 	$can_upload = received_receipt_can_upload( $order );
-	if ( ! $exists && ! $can_upload ) {
+	if ( ( ! $exists && ! $can_upload ) || ( $quick_transfer && $exists ) ) {
 		return;
 	}
 	?>
