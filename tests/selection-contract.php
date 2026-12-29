@@ -37,6 +37,15 @@ namespace WPVPNBridge\Payment {
 	if ( 'legacy-bridge' === ( $GLOBALS['argv'][1] ?? '' ) ) {
 		class_alias( LegacyNativeWallet::class, __NAMESPACE__ . '\\NativeWallet' );
 	} else {
+		class GatewayPayment {
+			public static function settled( \WC_Order $order, array $snapshot ): bool {
+				if ( ! empty( $GLOBALS['throw_verifier'] ) ) {
+					throw new \RuntimeException( 'Synthetic provider failure' );
+				}
+				return ( $GLOBALS['gateway_proof'] ?? false ) && $order->is_paid()
+					&& $snapshot === $order->get_meta( '_wpvpn_snapshot', true ) && null !== NativeWallet::verified( $order, $snapshot );
+			}
+		}
 		class NativeWallet extends LegacyNativeWallet {
 			public static function blocking_checkout_order(): ?\WC_Order { return $GLOBALS['wallet_checkout_blocker'] ?? null; }
 			public static function checkout_customer_status( \WC_Order $order ): ?string {
@@ -48,7 +57,7 @@ namespace WPVPNBridge\Payment {
 		public const GATEWAY = 'wpvpn_wallet';
 		public static function configured(): bool { return false; }
 		public static function enabled(): bool { return false; }
-		public static function submitted( mixed $key ): bool { return 'submitted' === $key; }
+		public static function submitted( mixed $key ): bool { return empty( $GLOBALS['missing_ledger'] ) && 'submitted' === $key; }
 		public static function submitted_order_id( mixed $key, int $payer ): ?int {
 			return self::submitted( $key ) && 7 === $payer ? $GLOBALS['bound_wallet_order'] ?? null : null;
 		}
@@ -92,6 +101,15 @@ function remove_action(string $name,callable $callback,int $priority=10):void{fo
 function remove_filter( string $hook, callable $callback, int $priority = 10 ): void { remove_action( $hook, $callback, $priority ); }
 function wp_verify_nonce( string $nonce, string $action ): bool { return ('valid-checkout' === $nonce && 'woocommerce-process_checkout' === $action)||('valid-review'===$nonce&&'update-order-review'===$action)||('valid-wizard'===$nonce&&'artnovo_wizard_checkout'===$action)||('valid-store'===$nonce&&'wc_store_api'===$action)||('valid-order-status'===$nonce&&'artnovo_received_payment_status_803'===$action); }
 function wp_create_nonce( string $action ): string { return 'fresh-' . $action; }
+function wp_nonce_field( string $action, string $name, bool $referer ): void {
+	if ( 'artnovo_wizard_checkout' !== $action || $referer ) throw new RuntimeException( 'Unexpected choice nonce' );
+	echo '<input type="hidden" name="' . $name . '" value="valid-wizard">';
+}
+function esc_attr( string $value ): string { return htmlspecialchars( $value, ENT_QUOTES ); }
+function plugins_url( string $asset, string $file ): string { return $asset; }
+function wp_enqueue_script( string $handle, string $asset, array $deps, string $version, bool $footer ): void {
+	$GLOBALS['choice_script'] = $footer ? $asset : '';
+}
 class SyntheticResponse extends RuntimeException { public function __construct(public array $payload){parent::__construct('Synthetic response');} }
 class WP_REST_Request {
 	public function __construct( private ?string $intent = null, private string $method = 'GET', private string $revision = '', private string $amount = '' ) {}
@@ -180,7 +198,7 @@ class WC_Order {
 	public function get_payment_method( string $context = '' ): string { return $this->method; }
 	public function get_created_via(): string { return 'store-api'; }
 	public function get_transaction_id( string $context = '' ): string { return ''; }
-	public function is_paid(): bool { return false; }
+	public function is_paid(): bool { return $this->has_status( [ 'processing', 'completed' ] ); }
 	public function needs_payment(): bool { return $this->has_status( [ 'pending', 'failed' ] ); }
 	public function get_meta( string $key, bool $single = true ): mixed { return $this->meta[$key] ?? ''; }
 	public function update_meta_data( string $key, mixed $value ): void { $this->meta[$key] = $value; }
@@ -421,6 +439,16 @@ WC()->session=new WC_Session_Handler($persisted);WC()->cart->items=$persisted['c
 $wizard_page=true;$_SERVER['REQUEST_METHOD']='GET';$_GET=['artnovo_plan'=>'25','artnovo_checkout'=>'1'];$return=[];
 try{foreach($hooks['template_redirect'][9] as [$callback])$callback();}catch(SyntheticResponse $response){$return=$response->payload;}
 check('old checkout GET follows B before rendering an auto-prepare form',str_contains($return['redirect']??'','artnovo_plan=26'));
+$_GET['artnovo_recover'] = '1';
+try { foreach ( $hooks['template_redirect'][9] as [ $callback ] ) $callback(); } catch ( SyntheticResponse $response ) { $return = $response->payload; }
+check( 'a retry GET still follows the latest saved choice from another tab', Artnovo\PlanCheckout\wizard_url( 26 ) === $return['redirect'] );
+$persisted = [];
+WC()->session = new WC_Session_Handler();
+WC()->cart->items = [];
+try { foreach ( $hooks['template_redirect'][9] as [ $callback ] ) $callback(); } catch ( SyntheticResponse $response ) { $return = $response->payload; }
+check( 'after a lost first POST a retry GET can show the intended plan without changing the empty cart',
+	'https://example.test/?artnovo_plan=25&artnovo_choose=1#artnovo-order' === $return['redirect'] && [] === $persisted && [] === WC()->cart->items );
+unset( $_GET['artnovo_recover'] );
 unset($_GET['artnovo_checkout']);$return=[];
 try{foreach($hooks['template_redirect'][9] as [$callback])$callback();}catch(SyntheticResponse $response){$return=$response->payload;}
 check('fresh explicit card GET remains available for a different plan',[]===$return);
@@ -618,6 +646,57 @@ WC()->cart->items=[['product_id'=>99,'quantity'=>1,'data'=>wc_get_product(99)]];
 check('an ordinary product or wallet top-up never inherits contact-free checkout',$native_fields===apply_filters('woocommerce_checkout_fields',$native_fields)&&$posted===apply_filters('woocommerce_checkout_posted_data',$posted));
 
 // The same catalog choice starts another intent only when it is a new authorized action.
+$wizard_page = false;
+$current_user = 0;
+check( 'external guest choice still opens the wizard sign-in journey',
+	Artnovo\PlanCheckout\wizard_url( 25 ) === Artnovo\PlanCheckout\wizard_choice_url( 25 ) );
+$current_user = 7;
+$prior = $orders[810] = new WC_Order( 810, status: 'completed' );
+$prior_intent = $prior->meta[Artnovo\PlanCheckout\PURCHASE_META] = str_repeat( 'e', 64 );
+$claimed = [
+	'product' => 25, 'quantity' => 2, 'revision' => str_repeat( 'f', 64 ), 'expires' => time() - 60,
+	'purchase_intent' => $prior_intent, 'purchase_claimed' => time() - 120, 'fresh_order' => 810,
+];
+foreach ( [ 25, 26 ] as $chosen ) {
+	$wizard_page = false;
+	$persisted = [ Artnovo\PlanCheckout\WIZARD_DRAFT => $claimed ];
+	WC()->session = new WC_Session_Handler( $persisted );
+	WC()->cart->items = [];
+	$link = Artnovo\PlanCheckout\wizard_choice_url( $chosen );
+	check( 'account and shop choice links carry only the product and confirmation marker',
+		"https://example.test/?artnovo_plan=$chosen&artnovo_choose=1#artnovo-order" === $link );
+	ob_start();
+	Artnovo\PlanCheckout\wizard_choice_form();
+	$html = ob_get_clean();
+	preg_match_all( '/name="([^"]+)" value="([^"]*)"/', $html, $inputs );
+	$choice = array_combine( $inputs[1], $inputs[2] );
+	$choice['artnovo_product'] = (string) $chosen;
+	check( 'choice has a protected POST with the source revision, new action and one unit',
+		'plan-choice.js' === $choice_script && str_contains( $html, 'method="post"' ) && '1' === $choice['artnovo_quantity']
+		&& $claimed['revision'] === $choice['artnovo_selection_revision'] && 32 === strlen( $choice['artnovo_purchase_action'] ) );
+	$wizard_page = true;
+	$_GET = [];
+	$origin = 'https://foreign.example';
+	$rejected = wizard_post( $choice );
+	$origin = 'https://example.test';
+	check( 'external POST cannot replace the claimed selection', 403 === $rejected['status'] && $claimed === Artnovo\PlanCheckout\wizard_draft() );
+	$accepted = wizard_post( $choice );
+	$updated = Artnovo\PlanCheckout\wizard_draft();
+	check( "explicit purchase of $chosen after a completed order gets a new intent without reviving the old one",
+		303 === $accepted['status'] && Artnovo\PlanCheckout\wizard_url( $chosen, true ) === $accepted['redirect']
+		&& $chosen === $updated['product'] && 810 === $updated['fresh_from'] && $prior_intent !== $updated['purchase_intent']
+		&& true === Artnovo\PlanCheckout\wizard_fresh_purchase_checkout( true ) && 'completed' === $prior->status
+		&& $prior_intent === $prior->get_meta( Artnovo\PlanCheckout\PURCHASE_META ) );
+	$repeat = wizard_post( $choice );
+	check( 'double submission follows the same chosen context', $repeat === $accepted && $updated === Artnovo\PlanCheckout\wizard_draft() );
+	$_GET = [ 'artnovo_plan' => (string) $chosen ];
+	check( 'a plain return can reuse the active draft', Artnovo\PlanCheckout\wizard_checkout_active() );
+	$_GET['artnovo_choose'] = '1';
+	check( 'opening a choice URL alone cannot expose the previous checkout or change the selection',
+		! Artnovo\PlanCheckout\wizard_checkout_active() && $updated === Artnovo\PlanCheckout\wizard_draft() );
+}
+$_GET = $_POST = [];
+$wizard_page = false;
 $persisted = []; WC()->session = new WC_Session_Handler(); WC()->cart->items = [];
 choose( 25, 1, Artnovo\PlanCheckout\wizard_selection_revision() );
 $old = $orders[801] = new WC_Order( 801 );
@@ -766,6 +845,53 @@ foreach ( [ 'open', 'review' ] as $phase ) {
 	$old->bank = [ 'phase' => $phase ];
 	check( "$phase bank status preserves the submitted session", isset( choose( 26, 2, $revision, false, $action )['error'] ) && $original === $persisted );
 }
+// A paid split order may still own the cart when the customer missed the return page.
+$old->status = 'completed';
+$old->bank = [ 'phase' => 'paid' ];
+$gateway_proof = false;
+check( 'paid status alone cannot retire a submitted attempt',
+	isset( choose( 26, 1, $revision, false, $action )['error'] ) && $original === $persisted );
+$missing_ledger = true;
+check( 'a paid cart stays protected when its authorization row cannot be read',
+	isset( choose( 26, 1, $revision, false, $action )['error'] ) && $original === $persisted );
+$missing_ledger = false;
+$gateway_proof = true;
+if ( ! class_exists( WPVPNBridge\Payment\GatewayPayment::class ) ) {
+	check( 'without a settlement verifier the submitted cart stays protected',
+		isset( choose( 26, 1, $revision, false, $action )['error'] ) && $original === $persisted );
+} else {
+	$old->wallet_debit = null;
+	check( 'missing wallet evidence keeps a paid cart attached',
+		isset( choose( 26, 1, $revision, false, $action )['error'] ) && $original === $persisted );
+	$old->wallet_debit = 'synthetic-debit';
+	$old->owner = 8;
+	check( 'a different owner cannot detach a settled split cart',
+		isset( choose( 26, 1, $revision, false, $action )['error'] ) && $original === $persisted );
+	$old->owner = 7;
+	$old->meta['_wpvpn_snapshot']['native_wallet_key'] = 'another-key';
+	check( 'a paid order with another key cannot detach this cart',
+		isset( choose( 26, 1, $revision, false, $action )['error'] ) && $original === $persisted );
+	$old->meta['_wpvpn_snapshot']['native_wallet_key'] = 'submitted';
+	$throw_verifier = true;
+	check( 'provider read exceptions preserve the paid cart',
+		isset( choose( 26, 1, $revision, false, $action )['error'] ) && $original === $persisted );
+	$throw_verifier = false;
+	$fresh_wallet_key = 'fresh-after-settlement';
+	foreach ( [ 25 => 'processing', 26 => 'completed' ] as $plan => $paid_status ) {
+		$old->status = $paid_status;
+		$notices = [];
+		$selected = choose( $plan, 1, $revision, false, $action );
+		check( "explicit plan $plan replaces the paid cart silently with a new key",
+			! isset( $selected['error'] ) && [] === $notices && 1 === count( WC()->cart->items )
+			&& $fresh_wallet_key === ( WC()->cart->items[ "product-$plan" ]['_wpvpn_wallet_key'] ?? '' )
+			&& null === WC()->session->get( 'order_awaiting_payment' ) && null === WC()->session->get( 'store_api_draft_order' )
+			&& 'submitted' === $old->meta['_wpvpn_snapshot']['native_wallet_key'] && 'synthetic-debit' === $old->wallet_debit
+			&& $paid_status === $old->status );
+		$persisted = $original;
+	}
+	unset( $fresh_wallet_key );
+}
+$old->status = 'pending';
 $old->bank = [ 'phase' => 'failed_final', 'can_retry' => true ];
 $old->wallet_debit = null;
 check( 'final bank failure without the matching debit cannot clear the cart',

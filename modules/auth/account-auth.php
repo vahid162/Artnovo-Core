@@ -32,7 +32,8 @@ function account_wizard_return(): string {
 }
 
 function account_native_login_url( string $destination = '' ): string {
-	$return = account_auth_destination( $destination );
+	// WordPress expects new query values to be encoded, including the nested query string.
+	$return = rawurlencode( account_auth_destination( $destination ) );
 	return is_callable( [ '\\Pinova\\Pinova', 'get_login_url' ] )
 		? \Pinova\Pinova::get_login_url( $return ) : add_query_arg( 'artnovo_redirect', $return, wc_get_page_permalink( 'myaccount' ) );
 }
@@ -72,6 +73,10 @@ function account_auth_destination( string $requested = '' ): string {
 				$safe_query['pay_for_order'] = 'true';
 			}
 			$safe_query['key'] = $key;
+			if ( 'order-received' === $financial_endpoint && is_string( $query['artnovo_status'] ?? null )
+				&& ( '1' === $query['artnovo_status'] || wp_is_uuid( $query['artnovo_status'], 4 ) ) ) {
+				$safe_query['artnovo_status'] = '1';
+			}
 			return add_query_arg( $safe_query, wc_get_endpoint_url( $financial_endpoint, (string) $order_id, $checkout_url ) );
 		}
 		return $fallback;
@@ -96,6 +101,15 @@ function account_auth_destination( string $requested = '' ): string {
 		return add_query_arg( $safe_query, wc_get_page_permalink( 'myaccount' ) );
 	}
 	if ( $query ) {
+		// The result page still authenticates the owner and verifies the order key after login.
+		$wallet = WC()->query->get_query_vars()['woo-wallet'] ?? '';
+		$id = $query['artnovo_topup'] ?? '';
+		$key = $query['key'] ?? '';
+		if ( '' !== $wallet && trim( substr( $path, strlen( $base ) ), '/' ) === $wallet
+			&& is_string( $id ) && ctype_digit( $id ) && (string) (int) $id === $id && (int) $id > 0
+			&& is_string( $key ) && preg_match( '/\A[a-zA-Z0-9_-]{1,200}\z/', $key ) ) {
+			return add_query_arg( [ 'artnovo_topup' => $id, 'key' => $key ], wc_get_account_endpoint_url( 'woo-wallet' ) );
+		}
 		return $fallback;
 	}
 	$allowed = array_diff( array_values( WC()->query->get_query_vars() ), [

@@ -144,6 +144,8 @@ function paymentFixture(responses, state = 'partial', count = '1') {
 	const requests = [];
 	const navigations = [];
 	const expired = { hidden: true };
+	const denied = { hidden: true };
+	const privateControls = { remove() { this.removed = true; } };
 	let now = 0;
 	const root = {
 		dataset: {
@@ -154,9 +156,12 @@ function paymentFixture(responses, state = 'partial', count = '1') {
 			artnovoPaymentStatusKey: 'fixture-order-key',
 			artnovoPaymentStatusNonce: 'fixture-nonce',
 			artnovoPaymentReadyCount: count,
+			artnovoPaymentCanResume: '0',
+			artnovoPaymentRevision: 'old',
 		},
-		querySelector: selector => selector === '[data-artnovo-payment-poll-expired]' ? expired : null,
-		querySelectorAll: () => [],
+		querySelector: selector => selector === '[data-artnovo-payment-poll-expired]' ? expired
+			: (selector === '[data-artnovo-payment-poll-denied]' ? denied : null),
+		querySelectorAll: selector => selector.includes('.artnovo-received-services') ? [privateControls] : [],
 	};
 	const document = {
 		hidden: false,
@@ -179,7 +184,7 @@ function paymentFixture(responses, state = 'partial', count = '1') {
 		},
 	});
 	return {
-		requests, navigations, expired, tracking: root.dataset.artnovoPaymentTrackUrl,
+		requests, navigations, expired, denied, privateControls, tracking: root.dataset.artnovoPaymentTrackUrl,
 		get timer() { return timer; },
 		visibility(hidden) { document.hidden = hidden; document.visibilityChange(); },
 		async next(after) {
@@ -254,7 +259,9 @@ function paymentFixture(responses, state = 'partial', count = '1') {
 		'browser return restores the selected image and leaves the form retryable');
 	receipt.select([]);
 	check(receipt.submit.disabled && receipt.image.hidden && receipt.prompt.hidden && receipt.error.hidden, 'clearing selection returns to the initial state');
-	const ok = (state, ready_count) => ({ ok: true, status: 200, json: async () => ({ success: true, data: { state, ready_count } }) });
+	const ok = (state, ready_count, changes = {}) => ({ ok: true, status: 200, json: async () => ({
+		success: true, data: { state, ready_count, can_resume: false, revision: 'old', ...changes },
+	}) });
 	const payment = paymentFixture([ok('partial', 1), new Error('temporary failure'), ok('partial', 2)]);
 	await payment.next();
 	const { url, options } = payment.requests[0];
@@ -272,9 +279,20 @@ function paymentFixture(responses, state = 'partial', count = '1') {
 	await payment.next();
 	check(payment.navigations[0] === payment.tracking && !payment.timer, 'another ready unit refreshes only the protected tracking view');
 
-	const unauthorized = paymentFixture([{ ok: false, status: 403 }]);
-	await unauthorized.next();
-	check(!unauthorized.navigations.length && !unauthorized.timer, 'access denial stops status reads without exposing private state');
+	const changed = paymentFixture([ok('partial', 1, { revision: 'replacement' })]);
+	await changed.next();
+	check(changed.navigations[0] === changed.tracking && !changed.timer,
+		'a rotated link updates the protected view with the same state and number of ready units');
+	const resume = paymentFixture([ok('pending', 0, { can_resume: true, url: 'https://example.invalid/do-not-follow' })], 'pending', '0');
+	await resume.next();
+	check(resume.navigations[0] === resume.tracking && !resume.timer,
+		'an authorized same-attempt link only refreshes local tracking and never starts a payment');
+	for (const status of [401, 403]) {
+		const unauthorized = paymentFixture([{ ok: false, status }]);
+		await unauthorized.next();
+		check(!unauthorized.navigations.length && !unauthorized.timer && !unauthorized.denied.hidden && unauthorized.privateControls.removed,
+			'access denial stops reads, removes private actions and offers owner sign-in');
+	}
 	const expired = paymentFixture([]);
 	await expired.next(16 * 60 * 1000);
 	check(!expired.requests.length && !expired.navigations.length && !expired.timer && !expired.expired.hidden,

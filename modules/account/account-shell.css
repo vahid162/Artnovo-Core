@@ -321,6 +321,12 @@
 }
 
 @media (max-width: 599px) {
+	/* Match the clearance of the fixed account navigation, including the device inset. */
+	body.artnovo-account-page:has(.artnovo-account-quick-nav) .artnovo-toasts {
+		bottom: calc(5.25rem + env(safe-area-inset-bottom));
+		max-height: calc(100dvh - 6.25rem - env(safe-area-inset-bottom));
+	}
+
 	.artnovo-account.artnovo-account-shell {
 		padding: 1.125rem .9375rem calc(5.25rem + env(safe-area-inset-bottom));
 	}

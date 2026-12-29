@@ -323,13 +323,21 @@ try {
 			$expected_heading = $wallet_gallery ? ! preg_match( '/<h1\b/', $markup ) : str_contains( $markup, '<h1>' . esc_html( $title ) . '</h1>' );
 			$assert( [ $current ] === $active && $expected_heading, 'native endpoint owns the current label over a conflicting Core query ' . $endpoint );
 			$tags = new WP_HTML_Tag_Processor( $markup );
-			$current_urls = [];
-			while ( $tags->next_tag( 'A' ) ) {
-				if ( 'page' === $tags->get_attribute( 'aria-current' ) ) {
-					$current_urls[] = $tags->get_attribute( 'href' );
+			// Every signed-in endpoint renders both the sidebar and the mobile menu, including extensions.
+			$current_urls = [ 'sidebar' => [], 'mobile' => [] ];
+			$nav = null;
+			while ( $tags->next_tag( [ 'tag_closers' => 'visit' ] ) ) {
+				if ( 'NAV' === $tags->get_tag() ) {
+					$nav = $tags->is_tag_closer() ? null : match ( true ) {
+						$tags->has_class( 'artnovo-account-nav' ) => 'sidebar',
+						$tags->has_class( 'artnovo-account-quick-nav' ) => 'mobile',
+						default => null,
+					};
+				} elseif ( $nav && 'A' === $tags->get_tag() && 'page' === $tags->get_attribute( 'aria-current' ) ) {
+					$current_urls[ $nav ][] = $tags->get_attribute( 'href' );
 				}
 			}
-			$assert( array_fill( 0, $layout || $wallet_gallery ? 2 : 1, $items[ $current ]['url'] ) === $current_urls,
+			$assert( [ $items[ $current ]['url'] ] === $current_urls['sidebar'] && $current_urls['sidebar'] === $current_urls['mobile'],
 				'rendered current links preserve the native or Core destination across layouts ' . $endpoint );
 		} finally {
 			remove_action( 'woocommerce_account_content', $observe_content, 1 );

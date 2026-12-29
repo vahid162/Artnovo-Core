@@ -9,6 +9,7 @@ namespace WPVPNBridge\Commerce {
 	class Orders {
 		public static function product_terms( $product ): array|\WP_Error { return $GLOBALS['valid_terms'] ? [] : new \WP_Error(); }
 		public static function max_purchase_quantity( $product, ?string $method = null ): int {
+			$GLOBALS['limit_checks'][] = $method;
 			if ( 'wpvpn_wallet' === $method && 0 === get_current_user_id() ) { return 1; }
 			return null === $method ? max( $GLOBALS['method_limits'] ) : ( $GLOBALS['method_limits'][$method] ?? 1 );
 		}
@@ -186,7 +187,14 @@ check( 'method-specific Bridge quantity limits are retained', [ 'bacs' ] === Art
 check( 'invalid quantity has no payment methods', [] === Artnovo\PlanCheckout\payment_methods( $product, 0 ) );
 $product->stock_limit = 2;
 check( 'stock limit constrains all gateways', [] === Artnovo\PlanCheckout\payment_methods( $product, 3 ) );
+$limit_checks = [];
 check( 'preselection quantity uses potential methods and stock', 2 === Artnovo\PlanCheckout\quantity_limit( $product ) );
+check( 'each enabled method limit is evaluated once per preselection', array_keys( $woo->gateways->registered ) === $limit_checks );
+$limit_checks = [];
+$method_limits['bacs'] = 1;
+check( 'native eligibility rechecks changed limits after rendering', ! in_array( 'bacs', Artnovo\PlanCheckout\payment_methods( $product, 2 ), true )
+	&& in_array( 'bacs', $limit_checks, true ) );
+$method_limits['bacs'] = 10;
 $product->stock_limit = -1;
 $woo->gateways->registered['bacs']->enabled = 'no';
 $woo->gateways->registered['wpvpn_wallet']->enabled = 'no';

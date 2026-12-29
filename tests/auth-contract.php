@@ -16,7 +16,7 @@ namespace Artnovo\PlanCheckout {
 namespace Pinova {
 	class Pinova {
 		public static function users_can_register(): bool { return true; }
-		public static function get_login_url( string $return ): string { return 'https://example.test/login?back_url=' . rawurlencode( $return ); }
+		public static function get_login_url( string $return ): string { return 'https://example.test/login?back_url=' . $return; }
 	}
 }
 namespace Pinova\Channels {

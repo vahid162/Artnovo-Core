@@ -29,6 +29,18 @@ $check( 'ready native form is rendered without auto preparation', str_contains( 
 	&& str_contains( $markup, 'data-artnovo-auto-prepare="0"' ) && str_contains( $markup, 'name="woocommerce-process-checkout-nonce"' ) );
 $check( 'rendering reuses the current selection and revision', $contents === WC()->cart->get_cart_contents()
 	&& $draft === \Artnovo\PlanCheckout\wizard_draft() );
+$_GET['artnovo_choose'] = '1';
+$confirmation = \Artnovo\HomeOrderUI\Wizard\render_order( $product );
+$check( 'opening a direct new choice preserves the cart and requires confirmation before a new selection',
+	str_contains( $confirmation, 'data-artnovo-checkout-review="0"' ) && str_contains( $confirmation, 'data-artnovo-auto-prepare="0"' )
+	&& str_contains( $confirmation, 'تأیید انتخاب پلن' ) && ! str_contains( $confirmation, 'name="woocommerce-process-checkout-nonce"' )
+	&& $contents === WC()->cart->get_cart_contents() && $draft === \Artnovo\PlanCheckout\wizard_draft() );
+unset( $_GET['artnovo_choose'] );
+foreach ( \Artnovo\HomeOrderUI\Wizard\catalog() as $period => $ids ) {
+	$check( "only supported period $period can contain plan choices",
+		! $ids || ( isset( \Artnovo\PlanCheckout\PLAN_CATEGORIES[ $period ] ) && ! array_filter( $ids,
+			static fn ( $id ) => ! \Artnovo\PlanCheckout\is_plan( wc_get_product( $id ) ) ) ) );
+}
 $check( 'native payment controls, coupon and financial fragments remain', str_contains( $markup, 'name="payment_method"' )
 	&& str_contains( $markup, 'woocommerce-checkout-review-order-table' ) && str_contains( $markup, 'id="place_order"' )
 	&& str_contains( $markup, 'name="coupon_code"' ) );

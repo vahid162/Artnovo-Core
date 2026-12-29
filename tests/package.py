@@ -39,8 +39,8 @@ class PackageChecks(unittest.TestCase):
         self.assertEqual(before, archive.read_bytes())
         self.assertEqual(first["sha256"], second["sha256"])
         with zipfile.ZipFile(archive) as bundle:
-            self.assertEqual(60, len(bundle.namelist()))
-            for file in ("account/account-downloads.php", "public-pages/public-pages.php",
+            self.assertEqual(61, len(bundle.namelist()))
+            for file in ("checkout/plan-choice.js", "account/account-downloads.php", "public-pages/public-pages.php",
                          "public-pages/public-page.php", "public-pages/public-pages.css",
                          "public-pages/edge-404.html", "wallet/wallet.php", "wallet/wallet.css", "wallet/wallet.js"):
                 self.assertIn("artnovo-core/modules/" + file, bundle.namelist())

@@ -10,6 +10,7 @@ use Automattic\WooCommerce\StoreApi\SessionHandler as StoreSession;
 use Automattic\WooCommerce\StoreApi\StoreApi;
 use Automattic\WooCommerce\StoreApi\Utilities\CartTokenUtils;
 use WPVPNBridge\Commerce\Orders;
+use WPVPNBridge\Payment\GatewayPayment;
 use WPVPNBridge\Payment\NativeWallet;
 use WPVPNBridge\Payment\WalletPayment;
 use WPVPNBridge\Settings;
@@ -17,6 +18,7 @@ use WPVPNBridge\Settings;
 defined( 'ABSPATH' ) || exit;
 
 const WIZARD_DRAFT = 'artnovo_wizard_checkout';
+const PLAN_CATEGORIES = [ 1 => 'vpn-one-month', 2 => 'vpn-two-month' ];
 const PURCHASE_META = '_artnovo_purchase_intent';
 const AMOUNT_CHANGED = 'مبلغ سفارش تغییر کرده است. مبلغ تازه را بررسی کنید و دوباره دکمهٔ پرداخت را بزنید.';
 
@@ -58,7 +60,7 @@ add_action( 'elementor/dynamic_tags/register', static function ( $manager ): voi
 				return wc_get_page_permalink( 'myaccount' );
 			}
 			$product = function_exists( 'wc_get_product' ) ? wc_get_product( get_the_ID() ) : null;
-			return is_plan( $product ) ? wizard_url( $product->get_id() ) : '';
+			return is_plan( $product ) ? wizard_choice_url( $product->get_id() ) : '';
 		}
 	} );
 } );
@@ -87,7 +89,7 @@ function is_plan( $product ): bool {
 		return false;
 	}
 	$id = $product->is_type( 'variation' ) ? $product->get_parent_id() : $product->get_id();
-	return has_term( array( 'vpn-one-month', 'vpn-two-month' ), 'product_cat', $id );
+	return has_term( PLAN_CATEGORIES, 'product_cat', $id );
 }
 
 function selected_plan(): ?\WC_Product {
@@ -125,18 +127,29 @@ function wallet_ready(): bool {
 	return wallet_configured() && WalletPayment::allowed_customer( get_current_user_id() );
 }
 
-function filter_payment_methods( array $gateways, \WC_Product $product, int $quantity, bool $preselection = false ): array {
-	foreach ( $gateways as $method => $gateway ) {
-		if ( $quantity < 1 || $quantity > method_quantity_limit( $product, $method )
+/** Keep the limit from this pass only. Native availability and submission must recheck it. */
+function payment_limits( array $gateways, \WC_Product $product, int $quantity, bool $preselection ): array {
+	$limits = [];
+	if ( $quantity < 1 ) {
+		return [];
+	}
+	foreach ( array_keys( $gateways ) as $method ) {
+		$limit = method_quantity_limit( $product, $method );
+		if ( $quantity > $limit
 			|| ( 'bacs' === $method && ! transfer_ready() )
 			|| ( 'wpvpn_wallet' === $method && ! ( $preselection && ! is_user_logged_in() ? wallet_configured() : wallet_ready() ) ) ) {
-			unset( $gateways[ $method ] );
+			continue;
 		}
+		$limits[ $method ] = $limit;
 	}
-	return $gateways;
+	return $limits;
 }
 
-function payment_candidates( \WC_Product $product, int $quantity ): array {
+function filter_payment_methods( array $gateways, \WC_Product $product, int $quantity, bool $preselection = false ): array {
+	return array_intersect_key( $gateways, payment_limits( $gateways, $product, $quantity, $preselection ) );
+}
+
+function candidate_limits( \WC_Product $product, int $quantity ): array {
 	if ( ! \Artnovo\Core\bridge_available() || $quantity < 1 || ! $product->is_in_stock() || ! $product->is_purchasable() || ! function_exists( 'WC' ) || ! WC()->session ) {
 		return [];
 	}
@@ -144,7 +157,11 @@ function payment_candidates( \WC_Product $product, int $quantity ): array {
 	// These candidates permit preparation only; native availability authorizes the resulting cart.
 	// Guest wallet candidates open sign-in; customer authorization still belongs to actual availability.
 	$gateways = array_filter( WC()->payment_gateways()->payment_gateways(), static fn( $gateway ): bool => 'yes' === $gateway->enabled );
-	return array_keys( filter_payment_methods( $gateways, $product, $quantity, true ) );
+	return payment_limits( $gateways, $product, $quantity, true );
+}
+
+function payment_candidates( \WC_Product $product, int $quantity ): array {
+	return array_keys( candidate_limits( $product, $quantity ) );
 }
 
 function payment_methods( \WC_Product $product, int $quantity ): array {
@@ -183,8 +200,8 @@ function quantity_limit( \WC_Product $product, ?string $method = null ): int {
 	if ( null !== $method ) {
 		return method_quantity_limit( $product, $method );
 	}
-	$methods = payment_candidates( $product, 1 );
-	return $methods ? max( array_map( static fn( string $id ): int => method_quantity_limit( $product, $id ), $methods ) ) : 0;
+	$limits = candidate_limits( $product, 1 );
+	return $limits ? max( $limits ) : 0;
 }
 
 function cart_has_plan(): bool {
@@ -282,6 +299,30 @@ function wizard_url( int $product_id, bool $checkout = false ): string {
 	return add_query_arg( $query, home_url( '/' ) ) . '#artnovo-order';
 }
 
+/** Explicit choices outside the wizard share one POST form. The link itself only opens a confirmation. */
+function wizard_choice_url( int $product_id ): string {
+	if ( ! is_user_logged_in() || ! WC()->session || ! \Artnovo\Core\bridge_available() ) {
+		return wizard_url( $product_id );
+	}
+	if ( ! wizard_page() ) {
+		add_action( 'wp_footer', __NAMESPACE__ . '\\wizard_choice_form' );
+	}
+	return add_query_arg( [ 'artnovo_plan' => $product_id, 'artnovo_choose' => '1' ], home_url( '/' ) ) . '#artnovo-order';
+}
+
+function wizard_choice_form(): void {
+	wp_enqueue_script( 'artnovo-plan-choice', plugins_url( 'plan-choice.js', __FILE__ ), [], (string) filemtime( __DIR__ . '/plan-choice.js' ), true );
+	?>
+	<form hidden method="post" action="<?php echo esc_url( home_url( '/' ) ); ?>" data-artnovo-plan-choice>
+		<?php wp_nonce_field( WIZARD_DRAFT, 'artnovo_wizard_nonce', false ); ?>
+		<input type="hidden" name="artnovo_selection_revision" value="<?php echo esc_attr( wizard_selection_revision() ); ?>">
+		<input type="hidden" name="artnovo_purchase_action" value="<?php echo esc_attr( bin2hex( random_bytes( 16 ) ) ); ?>">
+		<input type="hidden" name="artnovo_product" value="">
+		<input type="hidden" name="artnovo_quantity" value="1">
+	</form>
+	<?php
+}
+
 function wizard_draft(): array {
 	$draft = function_exists( 'WC' ) ? WC()->session?->get( WIZARD_DRAFT ) : null;
 	return is_array( $draft ) && ( ( $draft['expires'] ?? 0 ) >= time()
@@ -289,7 +330,7 @@ function wizard_draft(): array {
 }
 
 function wizard_checkout_active(): bool {
-	if ( ! wizard_page() || ! is_user_logged_in() ) {
+	if ( ! wizard_page() || ! is_user_logged_in() || '1' === ( $_GET['artnovo_choose'] ?? null ) ) {
 		return false;
 	}
 	$draft = wizard_draft();
@@ -531,21 +572,30 @@ function wizard_reply( int $product_id, bool $ajax, string $error = '' ): never 
 	}
 	if ( '' !== $error ) {
 		$url = add_query_arg( 'artnovo_prepare_failed', '1', $url );
+		if ( '' !== wizard_purchase_action() ) {
+			$url = add_query_arg( 'artnovo_choose', '1', $url );
+		}
 	}
 	wp_safe_redirect( $url, 303 );
 	exit;
 }
 
-function wizard_can_replace_submitted_wallet_cart( int $order_id, string $key ): bool {
+function wizard_can_replace_submitted_wallet_cart( \WC_Order $order, array $snapshot ): bool {
 	if ( ! is_callable( [ NativeWallet::class, 'verified' ] ) || ! function_exists( '\Artnovo\AccountUI\received_bank_payment' ) ) {
 		return false;
 	}
-	$order = wizard_new_purchase_order( $order_id );
-	$snapshot = $order?->get_meta( '_wpvpn_snapshot', true );
-	// Native cancellation can consume the debit marker. The old order still owns its original cart key.
-	return is_array( $snapshot ) && $key === ( $snapshot['native_wallet_key'] ?? null )
-		&& 'failed_final' === ( \Artnovo\AccountUI\received_bank_payment( $order )['phase'] ?? null )
-		&& ( $order->has_status( 'cancelled' ) ? Orders::matches_purchase( $order, $snapshot ) : null !== NativeWallet::verified( $order, $snapshot ) );
+	try {
+		$phase = \Artnovo\AccountUI\received_bank_payment( $order )['phase'] ?? null;
+		if ( $order->is_paid() ) {
+			// The receipt page may never have cleared this cart. Recheck both payment legs.
+			return 'paid' === $phase && is_callable( [ GatewayPayment::class, 'settled' ] ) && GatewayPayment::settled( $order, $snapshot );
+		}
+		// Native cancellation can consume the debit marker. The old order still owns its original cart key.
+		return 'failed_final' === $phase
+			&& ( $order->has_status( 'cancelled' ) ? Orders::matches_purchase( $order, $snapshot ) : null !== NativeWallet::verified( $order, $snapshot ) );
+	} catch ( \Throwable ) {
+		return false;
+	}
 }
 
 function prepare_wizard_cart( int $product_id, int $quantity, array $methods, string $requested_method, bool $keep_order_pointers = false, int $previous_order_id = 0 ): true|\WP_Error {
@@ -558,12 +608,19 @@ function prepare_wizard_cart( int $product_id, int $quantity, array $methods, st
 	$coupons      = $cart->get_applied_coupons();
 	$prepared     = true;
 
+	$order = $keep_order_pointers && $previous_order_id > 0 ? wizard_new_purchase_order( $previous_order_id ) : null;
+	$snapshot = $order?->get_meta( '_wpvpn_snapshot', true );
 	foreach ( $items as $previous ) {
 		$wallet_key = $previous['_wpvpn_wallet_key'] ?? null;
-		if ( ! ( $changed || $keep_order_pointers ) || ! class_exists( WalletPayment::class ) || ! WalletPayment::submitted( $wallet_key ) ) {
+		if ( ! ( $changed || $keep_order_pointers ) || ! is_string( $wallet_key ) || '' === $wallet_key ) {
 			continue;
 		}
-		if ( ! $keep_order_pointers || $previous_order_id < 1 || ! is_string( $wallet_key ) || ! wizard_can_replace_submitted_wallet_cart( $previous_order_id, $wallet_key ) ) {
+		$bound = is_array( $snapshot ) && $wallet_key === ( $snapshot['native_wallet_key'] ?? null );
+		// A missing authorization row can make submitted() false even for a paid order.
+		if ( ! ( $bound && $order->is_paid() ) && ! ( class_exists( WalletPayment::class ) && WalletPayment::submitted( $wallet_key ) ) ) {
+			continue;
+		}
+		if ( ! $bound || ! wizard_can_replace_submitted_wallet_cart( $order, $snapshot ) ) {
 			return new \WP_Error( 'artnovo_pending_wallet', 'پرداخت قبلی هنوز در حال بررسی است. برای پیگیری با پشتیبانی تماس بگیرید.' );
 		}
 		// Even the same plan needs a fresh cart key when the old order already owns the debit.
@@ -1065,7 +1122,7 @@ function wizard_process_selection( bool $ajax, string $otp_action ): array {
 		return [ 'product' => $product_id ?: 0, 'error' => 'این پلن در حال حاضر قابل خرید نیست.' ];
 	}
 	$methods = $quantity ? payment_candidates( $product, $quantity ) : [];
-	if ( ! $quantity || $quantity > quantity_limit( $product ) || ! $methods || ( '' !== $requested_method && ! in_array( $requested_method, $methods, true ) ) ) {
+	if ( ! $quantity || ! $methods || ( '' !== $requested_method && ! in_array( $requested_method, $methods, true ) ) ) {
 		return [ 'product' => $product_id, 'error' => 'تعداد یا روش پرداخت انتخاب‌شده در دسترس نیست.' ];
 	}
 
@@ -1351,7 +1408,12 @@ add_action( 'template_redirect', static function (): void {
 	if ( $read && wizard_page() && '1' === ( $_GET['artnovo_checkout'] ?? null )
 		&& (string) ( wizard_draft()['product'] ?? '' ) !== ( $_GET['artnovo_plan'] ?? null ) ) {
 		wc_nocache_headers();
-		wp_safe_redirect( wizard_current_selection_url(), 302 );
+		// If the first selection never arrived, keep the plan visible for confirmation.
+		// A saved selection in another tab always wins over this recovery hint.
+		$retry = $_GET['artnovo_plan'] ?? null;
+		$confirm = is_user_logged_in() && '1' === ( $_GET['artnovo_recover'] ?? null ) && ! wizard_draft()
+			&& is_string( $retry ) && filter_var( $retry, FILTER_VALIDATE_INT, [ 'options' => [ 'min_range' => 1 ] ] );
+		wp_safe_redirect( $confirm ? wizard_choice_url( (int) $retry ) : wizard_current_selection_url(), 302 );
 		exit;
 	}
 	$product = selected_plan();
@@ -1398,7 +1460,7 @@ add_filter( 'elementor/widget/render_content', static function ( string $content
 		return $content;
 	}
 	$product = wc_get_product( get_queried_object_id() );
-	return is_plan( $product ) ? '<div class="artnovo-plan-flow">' . button_link( wizard_url( $product->get_id() ), 'ادامهٔ خرید' ) . '</div>' : $content;
+	return is_plan( $product ) ? '<div class="artnovo-plan-flow">' . button_link( wizard_choice_url( $product->get_id() ), 'ادامهٔ خرید' ) . '</div>' : $content;
 }, 10, 2 );
 
 add_filter( 'woocommerce_loop_add_to_cart_link', static function ( string $html, \WC_Product $product ): string {
@@ -1407,7 +1469,7 @@ add_filter( 'woocommerce_loop_add_to_cart_link', static function ( string $html,
 	}
 	return sprintf(
 		'<a class="button" href="%s" aria-label="%s">انتخاب اشتراک</a>',
-		esc_url( wizard_url( $product->get_id() ) ),
+		esc_url( wizard_choice_url( $product->get_id() ) ),
 		esc_attr( sprintf( 'انتخاب %s', $product->get_name() ) )
 	);
 }, 10, 2 );

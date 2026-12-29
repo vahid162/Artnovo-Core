@@ -16,13 +16,13 @@ $order_id = $order->get_id();
 $method = $order->get_payment_method();
 $method_title = $order->get_payment_method_title() ?: ( 'bacs' === $method ? 'کارت‌به‌کارت' : '' );
 $state = $purchase_state['state'];
-if ( 'pending' === $state && 'bacs' === $method && received_receipt_can_upload( $order ) ) {
+if ( ! empty( $purchase_state['transfer'] ) ) {
 	$state = 'transfer';
 }
 
 $expired = 'closed' === $state && 4 === $purchase_state['step'];
-$bank_cancelled = 'failed' === $state && received_bank_cancelled( $bank_payment ?? [] );
-$bank_retry = $bank_cancelled && received_bank_retry( $order, $bank_payment );
+$bank_failed = 'failed' === $state && 'failed_final' === ( $bank_payment['phase'] ?? '' );
+$bank_retry = $bank_failed && received_bank_retry( $order, $bank_payment );
 $wallet_retry_blocker = received_wallet_retry_blocker( $order, $bank_payment );
 $tracking = received_tracking_url( $order );
 $support = add_query_arg( 'order', $order_id, account_url( 'support' ) );
@@ -30,8 +30,8 @@ $payment = match ( $state ) {
 	'transfer' => 'در انتظار واریز و ارسال رسید',
 	'receipt' => 'رسید ثبت شد، منتظر تأیید',
 	'pending' => 'open' === ( $bank_payment['phase'] ?? '' ) ? $purchase_state['title'] : 'در انتظار تأیید پرداخت',
-	'failed' => $bank_cancelled ? $purchase_state['title'] : 'پرداخت کامل نشده است',
-	'wallet_insufficient', 'wallet_pending', 'wallet_review' => $purchase_state['title'],
+	'failed', 'wallet_insufficient', 'wallet_pending', 'wallet_review', 'unavailable' => $purchase_state['title'],
+	'review' => 2 === $purchase_state['step'] ? $purchase_state['title'] : 'نیازمند بررسی',
 	'paid_waiting_fulfillment', 'issuing', 'ready', 'partial' => 'پرداخت تأیید شد',
 	'closed' => $expired ? 'پرداخت تأیید شد' : (
 		(float) $order->get_total_refunded() > 0 ? 'بازپرداخت ثبت شده است' : wc_get_order_status_name( $order->get_status() )
@@ -44,7 +44,7 @@ $topup = 'wallet_insufficient' === $state ? received_wallet_topup_action() : nul
 	'receipt', 'pending' => [ 'پس از تأیید پرداخت', $tracking, 'بررسی وضعیت پرداخت' ],
 	'failed' => $bank_retry
 		? [ 'تحویل انجام نشده است', $order->get_checkout_payment_url(), 'پرداخت مجدد همین سفارش' ]
-		: [ 'تحویل انجام نشده است', $bank_cancelled ? $support : $tracking, 'پیگیری پرداخت ناموفق' ],
+		: [ 'تحویل انجام نشده است', $bank_failed ? $support : $tracking, 'پیگیری پرداخت ناموفق' ],
 	'wallet_pending' => [ 'در انتظار ثبت سهم کیف پول', $tracking . '#artnovo-received-status', 'بررسی وضعیت پرداخت' ],
 	'wallet_insufficient' => [ 'در انتظار تأمین موجودی کیف پول', $topup['url'] ?? $tracking . '#artnovo-received-status', $topup['name'] ?? 'بررسی وضعیت پرداخت' ],
 	'wallet_review' => [ 'در انتظار بررسی سهم کیف پول', $support, 'پیگیری با پشتیبانی' ],
